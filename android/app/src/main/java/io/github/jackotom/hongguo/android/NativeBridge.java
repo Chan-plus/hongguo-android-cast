@@ -620,9 +620,21 @@ final class NativeBridge {
                                 if(cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))!=downloadId)throw new java.io.IOException("系统下载身份不一致");
                                 int uriColumn=cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI),descriptionColumn=cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_DESCRIPTION);
                                 return new DownloadDeletion.Record(cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),cursor.isNull(uriColumn)?null:cursor.getString(uriColumn),cursor.isNull(descriptionColumn)?null:cursor.getString(descriptionColumn));
+                            } catch (Throwable providerError) {
+                                if (TvDownloads.isBrokenDownloadProviderError(providerError)) {
+                                    try { downloads.remove(downloadId); } catch (Throwable ignored) { }
+                                    return null;
+                                }
+                                throw providerError;
                             }
                         }
-                        public int remove(long downloadId) {return downloads.remove(downloadId);}
+                        public int remove(long downloadId) throws Exception {
+                            try { return downloads.remove(downloadId); }
+                            catch (Throwable providerError) {
+                                if (TvDownloads.isBrokenDownloadProviderError(providerError)) return 0;
+                                throw providerError;
+                            }
+                        }
                     },params),null);
                 } finally {UpdateInstallCheckpoint.release(owner);}
                 break;
@@ -679,7 +691,7 @@ final class NativeBridge {
             }
             case "download": {
                 JSONObject series = LibraryStore.series(params.getJSONObject("series")), episode = LibraryStore.episode(params.getJSONObject("episode"));
-                if (store.downloads().length() >= 200) throw new Exception("下载记录已达 200 条上限");
+                if (store.downloads().length() >= LibraryStore.MAX_DOWNLOADS) throw new Exception("下载记录已达 " + LibraryStore.MAX_DOWNLOADS + " 条上限");
                 JSONObject info = params.optJSONObject("playInfo");
                 if (info == null) info = new JSONObject().put("url", LibraryStore.text(params, "url", 4096)).put("vid", episode.getString("vid")).put("source", "web");
                 String planSid = info.optString("seriesId", series.getString("seriesId"));

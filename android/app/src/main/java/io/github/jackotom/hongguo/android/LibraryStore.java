@@ -381,6 +381,8 @@ final class LibraryStore {
             return null;
         }
     }
+    static final int MAX_DOWNLOADS = 2000;
+    static final int MAX_MERGED_EPISODES = 1000;
     JSONArray downloads() { synchronized (LibraryStore.class) { return read("downloads"); } }
     void addDownload(long id, JSONObject series, JSONObject episode) throws JSONException {
         addDownload(id, series, episode, null);
@@ -402,7 +404,7 @@ final class LibraryStore {
     private void addDownload(long id, JSONObject series, JSONObject episode, JSONObject prepared) throws JSONException {
         synchronized (LibraryStore.class) {
             JSONArray old = read("downloads"), next = new JSONArray();
-            if (old.length() >= 200) throw new JSONException("下载记录已达 200 条上限");
+            if (old.length() >= MAX_DOWNLOADS) throw new JSONException("下载记录已达 " + MAX_DOWNLOADS + " 条上限");
             JSONObject row = new JSONObject().put("id", id).put("title", series.getString("title")).put("index", episode.getInt("index")).put("series", series).put("episode", episode);
             if (prepared != null && prepared.has("preparedFile")) {
                 row.put("preparedFile",prepared.getString("preparedFile")).put("preparedBytes",prepared.getLong("preparedBytes"));
@@ -424,11 +426,18 @@ final class LibraryStore {
         }
     }
     void addMergedVideo(long id,JSONObject series,JSONObject episode,int episodes,String filename) throws JSONException {
+        addMergedVideo(id, series, episode, episodes, filename, false, "");
+    }
+    void addMergedVideo(long id,JSONObject series,JSONObject episode,int episodes,String filename,
+                        boolean internalStorage,String rangeLabel) throws JSONException {
         synchronized (LibraryStore.class) {
-            JSONArray rows=read("merged_videos_v1"),next=new JSONArray().put(new JSONObject()
+            JSONObject entry = new JSONObject()
                 .put("id",id).put("seriesId",series.getString("seriesId")).put("title",series.getString("title"))
-                .put("episodes",Math.max(2,Math.min(100,episodes))).put("mergedFile",filename)
-                .put("series",series).put("episode",episode));
+                .put("episodes",Math.max(2,Math.min(MAX_MERGED_EPISODES,episodes))).put("mergedFile",filename)
+                .put("series",series).put("episode",episode);
+            if (internalStorage) entry.put("storage", "internal");
+            if (rangeLabel != null && !rangeLabel.isEmpty()) entry.put("rangeLabel", rangeLabel);
+            JSONArray rows=read("merged_videos_v1"),next=new JSONArray().put(entry);
             for(int i=0;i<rows.length()&&next.length()<100;i++){JSONObject row=rows.optJSONObject(i);if(row==null||row.optLong("id",-1)==id)continue;next.put(rows.get(i));}
             if(!preferences.edit().putString("merged_videos_v1",next.toString()).commit())throw new JSONException("合并记录保存未成功");
         }
@@ -490,7 +499,7 @@ final class LibraryStore {
             for(int i=0;i<rows.length();i++){JSONObject row=rows.optJSONObject(i);if(row!=null&&row.optLong("id",-1)==id)matches++;else next.put(rows.get(i));}
             if(matches!=1)throw new IOException("下载记录已变化，请重新读取后重试");
             JSONArray ids=read("deleted_download_ids_v1"),deleted=new JSONArray().put(Long.toString(id));
-            for(int i=0;i<ids.length()&&deleted.length()<1000;i++)if(!Long.toString(id).equals(ids.optString(i)))deleted.put(ids.get(i));
+            for(int i=0;i<ids.length()&&deleted.length()<2500;i++)if(!Long.toString(id).equals(ids.optString(i)))deleted.put(ids.get(i));
             commitDownloadDeletion(next,deleted);
         }
     }

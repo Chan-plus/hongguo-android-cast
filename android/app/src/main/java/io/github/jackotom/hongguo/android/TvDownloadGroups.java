@@ -161,20 +161,20 @@ final class TvDownloadGroups {
         if (rows == null) return ids;
         for (JSONObject row : rows) {
             if (row == null) continue;
-            long id = row.optLong("id", -1L);
-            if (id > 0L) ids.add(id);
+            long id = row.optLong("id", 0L);
+            if (id != 0L) ids.add(id);
         }
         return ids;
     }
 
     static List<Long> idsUpTo(SeriesGroup group, long targetId) {
         List<Long> ids = new ArrayList<>();
-        if (group == null || targetId <= 0L) return ids;
+        if (group == null || targetId == 0L) return ids;
         boolean found = false;
         for (JSONObject row : group.episodes) {
             if (row == null) continue;
-            long id = row.optLong("id", -1L);
-            if (id > 0L) ids.add(id);
+            long id = row.optLong("id", 0L);
+            if (id != 0L) ids.add(id);
             if (id == targetId) {
                 found = true;
                 break;
@@ -191,8 +191,8 @@ final class TvDownloadGroups {
             if (row == null) continue;
             String status = row.optString("status", "");
             if ("failed".equals(status) || "deleting".equals(status)) {
-                long id = row.optLong("id", -1L);
-                if (id > 0L) ids.add(id);
+                long id = row.optLong("id", 0L);
+                if (id != 0L) ids.add(id);
             }
         }
         return ids;
@@ -204,9 +204,37 @@ final class TvDownloadGroups {
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
-            long id = row.optLong("id", -1L);
-            if (id > 0L) ids.add(id);
+            long id = row.optLong("id", 0L);
+            if (id != 0L) ids.add(id);
         }
         return ids;
+    }
+
+    static String sanitizeFileName(String raw) {
+        if (raw == null) return "video";
+        String cleaned = raw.replaceAll("[\\\\/:*?\"<>|\\p{Cc}]", "_").trim();
+        while (cleaned.startsWith(".") || cleaned.startsWith("_")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        while (cleaned.endsWith(".") || cleaned.endsWith(" ")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        if (cleaned.length() > 60) {
+            cleaned = cleaned.substring(0, 60).trim();
+        }
+        return cleaned.isEmpty() ? "video" : cleaned;
+    }
+
+    static String buildMergedExportName(String title, String rangeLabel, int episodes) {
+        String safeTitle = sanitizeFileName(title);
+        String suffix = (rangeLabel != null && !rangeLabel.trim().isEmpty())
+            ? sanitizeFileName(rangeLabel.trim().replace(" ", ""))
+            : (Math.max(1, episodes) + "集");
+        return safeTitle + "_合并_" + suffix + ".mp4";
+    }
+
+    static String buildEpisodeExportName(String title, int epIndex) {
+        return String.format(java.util.Locale.ROOT, "%s_第%03d集.mp4",
+            sanitizeFileName(title), Math.max(1, epIndex));
     }
 }

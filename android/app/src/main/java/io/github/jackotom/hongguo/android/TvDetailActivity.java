@@ -402,9 +402,9 @@ public class TvDetailActivity extends Activity {
         }
         int total = episodes.length();
         int from = Math.max(0, Math.min(selectedPosition, total - 1));
-        int remCount = Math.min(200, total - from);
+        int remCount = Math.min(BatchDownloadQueue.MAX_BATCH_EPISODES, total - from);
         int next30 = Math.min(30, total - from);
-        int fullCount = Math.min(200, total);
+        int fullCount = Math.min(BatchDownloadQueue.MAX_BATCH_EPISODES, total);
         String[] labels = {
             "从第 " + (from + 1) + " 集到末集（" + remCount + " 集）",
             "从第 " + (from + 1) + " 集起下 " + next30 + " 集",

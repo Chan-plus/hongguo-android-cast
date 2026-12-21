@@ -102,7 +102,7 @@ public class TvNativeActivity extends Activity {
         header = TvUi.row(this);
         header.setBackgroundColor(TvUi.BAR);
         header.setPadding(dp(edge), dp(narrow ? 12 : 18), dp(edge), dp(12));
-        TextView brand = TvUi.heading(this, "茂名红果", narrow ? 17 : 21);
+        TextView brand = TvUi.heading(this, "菜喵红果", narrow ? 17 : 21);
         brand.setSingleLine(true);
         LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(-2, -2);
         brandParams.rightMargin = dp(narrow ? 6 : 10);
@@ -289,7 +289,7 @@ public class TvNativeActivity extends Activity {
                 addSecondary(button);
             }
         } else {
-            TextView heading = TvUi.heading(this, mode.equals("settings") ? "茂名 · 设置" : "茂名 · 下载", 22);
+            TextView heading = TvUi.heading(this, mode.equals("settings") ? "菜喵 · 设置" : "菜喵 · 下载", 22);
             heading.setGravity(Gravity.CENTER_VERTICAL);
             addSecondary(heading);
         }
@@ -843,6 +843,7 @@ public class TvNativeActivity extends Activity {
         submit(ticket, () -> {
             try {
                 JSONArray rows = TvDownloads.rows(this);
+                JSONArray mergedRows = TvDownloads.mergedRows(this);
                 JSONObject batchSnap = BatchDownloadQueue.shared(this).status();
                 Map<String, JSONObject> historyBySeries = new HashMap<>();
                 try {
@@ -860,24 +861,24 @@ public class TvNativeActivity extends Activity {
                     if (!alive(ticket) || !mode.equals("downloads")) return;
                     loading = false; downloadError = false; state("", false, null);
                     boolean hasBatch = batchSnap != null && (batchSnap.optBoolean("running") || batchSnap.optInt("total") > 0);
-                    if (rows.length() == 0 && !hasBatch) {
+                    if (rows.length() == 0 && mergedRows.length() == 0 && !hasBatch) {
                         downloadSeriesKey = "";
                         downloadMultiSelect = false;
                         selectedDownloadIds.clear();
                         downloadsLayoutSignature = "";
                         pageSummary.setText("0 集");
-                        empty("还没有下载", "打开短剧详情，选择单集下载或后台批量下载。本页展示茂名红果的本机下载。", "去发现短剧", () -> select("catalog", category));
+                        empty("还没有下载", "打开短剧详情，选择单集下载或后台批量下载。本页展示菜喵红果的本机下载。", "去发现短剧", () -> select("catalog", category));
                         return;
                     }
                     emptyPanel.setVisibility(View.GONE); grid.setVisibility(View.GONE); pageScroll.setVisibility(View.VISIBLE);
-                    renderDownloads(rows, batchSnap, historyBySeries);
+                    renderDownloads(rows, mergedRows, batchSnap, historyBySeries);
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> { if (alive(ticket)) { loading = false; downloadError = true; state(TvUi.message(error), false, () -> loadDownloads(true)); if (pagePanel.getChildCount() == 0) empty("下载读取未完成", TvUi.message(error), "重新读取", () -> loadDownloads(true)); } });
             }
         });
     }
-    private void renderDownloads(JSONArray rows, JSONObject batchSnap, Map<String, JSONObject> historyBySeries) {
+    private void renderDownloads(JSONArray rows, JSONArray mergedRows, JSONObject batchSnap, Map<String, JSONObject> historyBySeries) {
         View focusedView = pagePanel.findFocus();
         String focusedTag = focusedView == null || focusedView.getTag() == null ? "" : String.valueOf(focusedView.getTag());
         int scrollY = pageScroll.getScrollY();
@@ -897,23 +898,36 @@ public class TvNativeActivity extends Activity {
         }
 
         if (activeGroup == null) {
-            renderDownloadsLevel1(rows, groups, batchSnap, showBatch, historyBySeries, focusedTag, scrollY);
+            renderDownloadsLevel1(rows, mergedRows, groups, batchSnap, showBatch, historyBySeries, focusedTag, scrollY);
         } else {
-            renderDownloadsLevel2(rows, activeGroup, batchSnap, showBatch, historyBySeries, focusedTag, scrollY);
+            renderDownloadsLevel2(rows, mergedRows, activeGroup, batchSnap, showBatch, historyBySeries, focusedTag, scrollY);
         }
     }
-    private void renderDownloadsLevel1(JSONArray rows, List<TvDownloadGroups.SeriesGroup> groups,
+    private void renderDownloadsLevel1(JSONArray rows, JSONArray mergedRows, List<TvDownloadGroups.SeriesGroup> groups,
                                        JSONObject batchSnap, boolean showBatch,
                                        Map<String, JSONObject> historyBySeries,
                                        String focusedTag, int scrollY) {
         long totalAllBytes = 0L;
         for (TvDownloadGroups.SeriesGroup group : groups) totalAllBytes += group.totalBytes;
+        long mergedBytes = 0L;
+        for (int i = 0; i < mergedRows.length(); i++) {
+            JSONObject mr = mergedRows.optJSONObject(i);
+            if (mr != null) mergedBytes += mr.optLong("bytes", 0L);
+        }
         List<Long> failedIds = TvDownloadGroups.failedOrStaleIds(rows);
-        pageSummary.setText(groups.size() + " 部剧 · " + rows.length() + " 集 · " + bytes(totalAllBytes));
+        String summaryText = groups.size() + " 部剧 · " + rows.length() + " 集"
+            + (mergedRows.length() > 0 ? " · 合并 " + mergedRows.length() + " 个" : "")
+            + " · " + bytes(totalAllBytes + mergedBytes);
+        pageSummary.setText(summaryText);
 
         StringBuilder sig = new StringBuilder("L1|b=").append(showBatch)
             .append("|f=").append(failedIds.size() > 0)
-            .append("|a=").append(rows.length() > 0);
+            .append("|a=").append(rows.length() > 0)
+            .append("|mv=").append(mergedRows.length());
+        for (int i = 0; i < mergedRows.length(); i++) {
+            JSONObject mr = mergedRows.optJSONObject(i);
+            if (mr != null) sig.append(":m").append(mr.optLong("id"));
+        }
         for (TvDownloadGroups.SeriesGroup group : groups) sig.append('|').append(group.key);
         String signature = sig.toString();
         boolean canReuse = signature.equals(downloadsLayoutSignature);
@@ -923,33 +937,41 @@ public class TvNativeActivity extends Activity {
             pagePanel.removeAllViews();
             downloadsLayoutSignature = signature;
         }
+        LinearLayout toolbar = canReuse && idx < pagePanel.getChildCount() && pagePanel.getChildAt(idx) instanceof LinearLayout
+            ? (LinearLayout) pagePanel.getChildAt(idx)
+            : TvUi.row(this);
+        toolbar.setTag("dl-toolbar-l1");
+        if (!canReuse) {
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+            tp.bottomMargin = dp(10);
+            pagePanel.addView(toolbar, tp);
+        } else {
+            toolbar.removeAllViews();
+        }
+        Button exportTool = smallButton("路径与导出");
+        exportTool.setTag("dl-export-tool");
+        exportTool.setOnClickListener(v -> showStorageAndExportMenu());
+        LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(-2, dp(42));
+        epLp.rightMargin = dp(8);
+        toolbar.addView(exportTool, epLp);
+        if ("dl-export-tool".equals(focusedTag)) exportTool.requestFocus();
+
+        if (!failedIds.isEmpty()) {
+            Button cleanFailed = smallButton("清理失效 (" + failedIds.size() + ")");
+            cleanFailed.setTag("dl-clean-failed");
+            final long totalFailed = failedIds.size();
+            cleanFailed.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("清理失效下载？")
+                .setMessage("将删除 " + totalFailed + " 条失败或未完成删除的记录及对应残留文件。已完成的视频会保留。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认清理", (d, w) -> deleteDownloadsBatch(failedIds, "失效下载"))
+                .show());
+            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, dp(42));
+            fp.rightMargin = dp(8);
+            toolbar.addView(cleanFailed, fp);
+            if ("dl-clean-failed".equals(focusedTag)) cleanFailed.requestFocus();
+        }
         if (rows.length() > 0) {
-            LinearLayout toolbar = canReuse && idx < pagePanel.getChildCount() && pagePanel.getChildAt(idx) instanceof LinearLayout
-                ? (LinearLayout) pagePanel.getChildAt(idx)
-                : TvUi.row(this);
-            toolbar.setTag("dl-toolbar-l1");
-            if (!canReuse) {
-                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
-                tp.bottomMargin = dp(10);
-                pagePanel.addView(toolbar, tp);
-            } else {
-                toolbar.removeAllViews();
-            }
-            if (!failedIds.isEmpty()) {
-                Button cleanFailed = smallButton("清理失效 (" + failedIds.size() + ")");
-                cleanFailed.setTag("dl-clean-failed");
-                final long totalFailed = failedIds.size();
-                cleanFailed.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("清理失效下载？")
-                    .setMessage("将删除 " + totalFailed + " 条失败或未完成删除的记录及对应残留文件。已完成的视频会保留。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("确认清理", (d, w) -> deleteDownloadsBatch(failedIds, "失效下载"))
-                    .show());
-                LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, dp(42));
-                fp.rightMargin = dp(8);
-                toolbar.addView(cleanFailed, fp);
-                if ("dl-clean-failed".equals(focusedTag)) cleanFailed.requestFocus();
-            }
             Button clearAll = smallButton("清空全部 (" + rows.length() + " 集)");
             clearAll.setTag("dl-clear-all");
             final int dramaCount = groups.size();
@@ -963,12 +985,58 @@ public class TvNativeActivity extends Activity {
                 .show());
             toolbar.addView(clearAll, new LinearLayout.LayoutParams(-2, dp(42)));
             if ("dl-clear-all".equals(focusedTag)) clearAll.requestFocus();
-            idx++;
         }
+        idx++;
+
         if (showBatch) {
             renderBatchCard(batchSnap, canReuse, idx, focusedTag);
             idx++;
         }
+
+        if (mergedRows.length() > 0) {
+            TextView mvHeader = canReuse && idx < pagePanel.getChildCount() && pagePanel.getChildAt(idx) instanceof TextView
+                ? (TextView) pagePanel.getChildAt(idx)
+                : TvUi.heading(this, "", 16);
+            mvHeader.setTag("dl-merged-header");
+            mvHeader.setText("已合并完整视频（" + mergedRows.length() + " 个）");
+            if (!canReuse) {
+                LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
+                hp.topMargin = dp(2);
+                hp.bottomMargin = dp(6);
+                pagePanel.addView(mvHeader, hp);
+            }
+            idx++;
+            for (int i = 0; i < mergedRows.length(); i++) {
+                final JSONObject mRow = mergedRows.optJSONObject(i);
+                if (mRow == null) continue;
+                final long mid = mRow.optLong("id", -1L);
+                Button mb = canReuse && (idx + i) < pagePanel.getChildCount() && pagePanel.getChildAt(idx + i) instanceof Button
+                    ? (Button) pagePanel.getChildAt(idx + i)
+                    : TvUi.button(this, "");
+                String tag = "merged:" + mid;
+                mb.setTag(tag);
+                mb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                mb.setTextSize(15);
+                mb.setAllCaps(false);
+                String range = mRow.optString("rangeLabel", "");
+                String rangeText = range.isEmpty() ? "" : ("（" + range + "）");
+                boolean ok = mRow.optBoolean("playable");
+                mb.setText("[合并] " + mRow.optString("title", "合并视频")
+                    + " · 共 " + mRow.optInt("episodes") + " 集" + rangeText
+                    + " · " + bytes(mRow.optLong("bytes"))
+                    + "\n" + (ok ? "已完成 · 确认键：播放 / 导出 / 查看路径 / 删除" : "文件缺失 · 确认键删除记录"));
+                mb.setContentDescription(mb.getText());
+                mb.setOnClickListener(v -> showMergedVideoActions(mRow));
+                if (!canReuse) {
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                    params.bottomMargin = dp(8);
+                    pagePanel.addView(mb, params);
+                    if (focusedTag.equals(tag)) mb.requestFocus();
+                }
+            }
+            idx += mergedRows.length();
+        }
+
         String restoreSeriesTag = !focusedTag.isEmpty() ? focusedTag
             : (!lastFocusedSeriesKey.isEmpty() ? ("series:" + lastFocusedSeriesKey) : "");
         if (!lastFocusedSeriesKey.isEmpty() && !canReuse) lastFocusedSeriesKey = "";
@@ -990,7 +1058,7 @@ public class TvNativeActivity extends Activity {
             String range = group.minIndex == group.maxIndex
                 ? ("第 " + group.minIndex + " 集")
                 : ("第 " + group.minIndex + "–" + group.maxIndex + " 集");
-            button.setText(line1 + "\n" + range + " · 确认键：连播 / 分集 / 删整部剧");
+            button.setText(line1 + "\n" + range + " · 确认键：连播 / 合并 / 分集 / 删整部剧");
             button.setContentDescription(button.getText());
             final JSONObject history = historyBySeries == null ? null : historyBySeries.get(group.seriesId);
             button.setOnClickListener(view -> showSeriesDownloadActions(group, history));
@@ -1003,7 +1071,7 @@ public class TvNativeActivity extends Activity {
         }
         if (!canReuse) pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
     }
-    private void renderDownloadsLevel2(JSONArray rows, TvDownloadGroups.SeriesGroup activeGroup,
+    private void renderDownloadsLevel2(JSONArray rows, JSONArray mergedRows, TvDownloadGroups.SeriesGroup activeGroup,
                                        JSONObject batchSnap, boolean showBatch,
                                        Map<String, JSONObject> historyBySeries,
                                        String focusedTag, int scrollY) {
@@ -1014,7 +1082,8 @@ public class TvNativeActivity extends Activity {
         StringBuilder sig = new StringBuilder("L2|k=").append(activeGroup.key)
             .append("|m=").append(downloadMultiSelect)
             .append("|b=").append(showBatch)
-            .append("|p=").append(activeGroup.playableCount > 0);
+            .append("|p=").append(activeGroup.playableCount > 0)
+            .append("|mg=").append(activeGroup.playableCount >= 2);
         for (JSONObject row : activeGroup.episodes) sig.append('|').append(row.optLong("id"));
         String signature = sig.toString();
         boolean canReuse = signature.equals(downloadsLayoutSignature);
@@ -1044,7 +1113,7 @@ public class TvNativeActivity extends Activity {
             downloadMultiSelect = false;
             selectedDownloadIds.clear();
             downloadsLayoutSignature = "";
-            renderDownloads(rows, batchSnap, historyBySeries);
+            renderDownloads(rows, mergedRows, batchSnap, historyBySeries);
         });
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, dp(42));
         bp.rightMargin = dp(8);
@@ -1052,6 +1121,7 @@ public class TvNativeActivity extends Activity {
         if ("dl-back".equals(focusedTag)) backBtn.requestFocus();
 
         final Button[] deleteSelectedRef = new Button[1];
+        final Button[] mergeSelectedRef = new Button[1];
         if (!downloadMultiSelect) {
             if (activeGroup.playableCount > 0) {
                 Button playAll = smallButton("离线连播");
@@ -1065,13 +1135,22 @@ public class TvNativeActivity extends Activity {
                 toolbar.addView(playAll, pp);
                 if ("dl-play-series".equals(focusedTag)) playAll.requestFocus();
             }
-            Button multiBtn = smallButton("多选删除");
+            if (activeGroup.playableCount >= 2 && activeGroup.seriesId != null && !activeGroup.seriesId.isEmpty()) {
+                Button mergeAll = smallButton("合并本剧");
+                mergeAll.setTag("dl-merge-series");
+                mergeAll.setOnClickListener(v -> confirmMergeSeries(activeGroup, null));
+                LinearLayout.LayoutParams mgp = new LinearLayout.LayoutParams(-2, dp(42));
+                mgp.rightMargin = dp(8);
+                toolbar.addView(mergeAll, mgp);
+                if ("dl-merge-series".equals(focusedTag)) mergeAll.requestFocus();
+            }
+            Button multiBtn = smallButton("多选操作");
             multiBtn.setTag("dl-multi-enter");
             multiBtn.setOnClickListener(v -> {
                 downloadMultiSelect = true;
                 selectedDownloadIds.clear();
                 downloadsLayoutSignature = "";
-                renderDownloads(rows, batchSnap, historyBySeries);
+                renderDownloads(rows, mergedRows, batchSnap, historyBySeries);
             });
             LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-2, dp(42));
             mp.rightMargin = dp(8);
@@ -1091,12 +1170,27 @@ public class TvNativeActivity extends Activity {
                 if (selectedDownloadIds.size() == validIds.size()) selectedDownloadIds.clear();
                 else selectedDownloadIds.addAll(validIds);
                 downloadsLayoutSignature = "";
-                renderDownloads(rows, batchSnap, historyBySeries);
+                renderDownloads(rows, mergedRows, batchSnap, historyBySeries);
             });
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-2, dp(42));
             ap.rightMargin = dp(8);
             toolbar.addView(toggleAll, ap);
             if ("dl-select-all".equals(focusedTag)) toggleAll.requestFocus();
+
+            if (activeGroup.seriesId != null && !activeGroup.seriesId.isEmpty()) {
+                Button mergeSelected = smallButton("合并已选 (" + selectedDownloadIds.size() + ")");
+                mergeSelected.setTag("dl-merge-selected");
+                mergeSelected.setEnabled(selectedDownloadIds.size() >= 2);
+                mergeSelectedRef[0] = mergeSelected;
+                mergeSelected.setOnClickListener(v -> {
+                    if (selectedDownloadIds.size() < 2) return;
+                    confirmMergeSeries(activeGroup, new HashSet<>(selectedDownloadIds));
+                });
+                LinearLayout.LayoutParams msp = new LinearLayout.LayoutParams(-2, dp(42));
+                msp.rightMargin = dp(8);
+                toolbar.addView(mergeSelected, msp);
+                if ("dl-merge-selected".equals(focusedTag)) mergeSelected.requestFocus();
+            }
 
             Button deleteSelected = smallButton("删除已选 (" + selectedDownloadIds.size() + ")");
             deleteSelected.setTag("dl-delete-selected");
@@ -1123,7 +1217,7 @@ public class TvNativeActivity extends Activity {
                 downloadMultiSelect = false;
                 selectedDownloadIds.clear();
                 downloadsLayoutSignature = "";
-                renderDownloads(rows, batchSnap, historyBySeries);
+                renderDownloads(rows, mergedRows, batchSnap, historyBySeries);
             });
             toolbar.addView(exitMulti, new LinearLayout.LayoutParams(-2, dp(42)));
             if ("dl-multi-exit".equals(focusedTag)) exitMulti.requestFocus();
@@ -1137,7 +1231,7 @@ public class TvNativeActivity extends Activity {
 
         for (int i = 0; i < activeGroup.episodes.size(); i++) {
             final JSONObject row = activeGroup.episodes.get(i);
-            final long rowId = row.optLong("id", -1L);
+            final long rowId = row.optLong("id", 0L);
             Button button = canReuse && (idx + i) < pagePanel.getChildCount() && pagePanel.getChildAt(idx + i) instanceof Button
                 ? (Button) pagePanel.getChildAt(idx + i)
                 : TvUi.button(this, "");
@@ -1171,6 +1265,10 @@ public class TvNativeActivity extends Activity {
                         deleteSelectedRef[0].setText("删除已选 (" + selectedDownloadIds.size() + ")");
                         deleteSelectedRef[0].setEnabled(!selectedDownloadIds.isEmpty());
                     }
+                    if (mergeSelectedRef[0] != null) {
+                        mergeSelectedRef[0].setText("合并已选 (" + selectedDownloadIds.size() + ")");
+                        mergeSelectedRef[0].setEnabled(selectedDownloadIds.size() >= 2);
+                    }
                 } else {
                     showDownloadActions(row, activeGroup);
                 }
@@ -1183,6 +1281,267 @@ public class TvNativeActivity extends Activity {
             }
         }
         if (!canReuse) pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
+    }
+    private void showStorageAndExportMenu() {
+        String[] options = {
+            "查看本机存储路径与空间",
+            TvDownloadShareServer.isRunning()
+                ? ("局域网导出（运行中 · " + TvDownloadShareServer.currentUrl() + "）")
+                : "开启局域网导出（电脑/手机浏览器直接下载 MP4）"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("菜喵红果 · 路径与导出")
+            .setItems(options, (d, which) -> {
+                if (which == 0) showStorageSummaryDialog();
+                else showLanExportDialog();
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+    private void showStorageSummaryDialog() {
+        final int ticket = generation;
+        submit(ticket, () -> {
+            String summary = TvDownloadExport.storageSummary(this);
+            runOnUiThread(() -> {
+                if (!alive(ticket)) return;
+                showScrollTextDialog("本机下载路径与存储空间", summary);
+            });
+        });
+    }
+    private void showScrollTextDialog(String title, String content) {
+        ScrollView scroll = new ScrollView(this);
+        TextView tv = TvUi.text(this, content, 14, TvUi.TEXT);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(20), dp(14), dp(20), dp(14));
+        scroll.addView(tv);
+        new AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("知道了", null)
+            .show();
+    }
+    private void showLanExportDialog() {
+        final int ticket = generation;
+        state("正在启动局域网视频导出服务…", true, null);
+        submit(ticket, () -> {
+            try {
+                TvDownloadShareServer server = TvDownloadShareServer.start(this);
+                String url = server.url();
+                android.graphics.Bitmap qr = TvDownloadShareServer.renderQrBitmap(url, 360);
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    state("", false, null);
+                    LinearLayout box = new LinearLayout(this);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    box.setGravity(Gravity.CENTER_HORIZONTAL);
+                    box.setPadding(dp(20), dp(14), dp(20), dp(10));
+                    if (qr != null) {
+                        ImageView iv = new ImageView(this);
+                        iv.setImageBitmap(qr);
+                        iv.setBackgroundColor(android.graphics.Color.WHITE);
+                        iv.setPadding(dp(8), dp(8), dp(8), dp(8));
+                        box.addView(iv, new LinearLayout.LayoutParams(dp(200), dp(200)));
+                    }
+                    TextView urlTv = TvUi.text(this, url, 18, TvUi.TEXT);
+                    urlTv.setGravity(Gravity.CENTER);
+                    urlTv.setTextIsSelectable(true);
+                    LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(-1, -2);
+                    ulp.topMargin = dp(10);
+                    box.addView(urlTv, ulp);
+                    TextView tip = TvUi.text(this,
+                        "请确保电脑/手机与小米电视连接同一 Wi-Fi。\n用浏览器打开上方网址或扫码，即可查看完整路径并一键下载全部单集/合并 MP4（支持断点续传）。",
+                        14, TvUi.MUTED);
+                    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+                    tlp.topMargin = dp(8);
+                    box.addView(tip, tlp);
+                    new AlertDialog.Builder(this)
+                        .setTitle("局域网视频导出（服务已启动）")
+                        .setView(box)
+                        .setPositiveButton("保持后台运行", null)
+                        .setNegativeButton("停止导出服务", (d, w) -> {
+                            TvDownloadShareServer.stop();
+                            Toast.makeText(this, "已停止局域网视频导出服务", Toast.LENGTH_SHORT).show();
+                        })
+                        .show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    state("", false, null);
+                    TvUi.error(this, TvUi.message(error), null);
+                });
+            }
+        });
+    }
+    private void showMergedVideoActions(JSONObject mRow) {
+        final long mergedId = mRow.optLong("id", -1L);
+        final boolean playable = mRow.optBoolean("playable");
+        final String title = mRow.optString("title", "合并视频");
+        final String range = mRow.optString("rangeLabel", "");
+        final int eps = mRow.optInt("episodes", 0);
+        final String path = mRow.optString("filePath", "");
+        List<String> labels = new ArrayList<>();
+        final int playIdx = playable ? labels.size() : -1;
+        if (playable) labels.add("离线播放合并视频");
+        final int exportIdx = playable ? labels.size() : -1;
+        if (playable) labels.add("导出到公共目录（Movies/菜喵红果）");
+        final int pathIdx = playable ? labels.size() : -1;
+        if (playable) labels.add("查看完整文件路径 / 局域网下载");
+        final int delIdx = labels.size();
+        labels.add("删除合并视频");
+        new AlertDialog.Builder(this)
+            .setTitle("[合并] " + title + (range.isEmpty() ? "" : " · " + range))
+            .setItems(labels.toArray(new String[0]), (d, which) -> {
+                if (which == playIdx) {
+                    TvDownloads.playMerged(this, mergedId);
+                } else if (which == exportIdx) {
+                    java.io.File src = new java.io.File(path);
+                    String exportName = TvDownloadExport.buildMergedExportName(title, range, eps);
+                    exportFileToPublic(src, exportName);
+                } else if (which == pathIdx) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("合并视频路径与导出")
+                        .setMessage("文件：" + path + "\n大小：" + bytes(mRow.optLong("bytes"))
+                            + "\n\n可点击「局域网导出」让电脑/手机浏览器直接下载此 MP4。")
+                        .setPositiveButton("开启局域网导出", (dd, ww) -> showLanExportDialog())
+                        .setNegativeButton("关闭", null)
+                        .show();
+                } else if (which == delIdx) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("删除这个合并视频？")
+                        .setMessage("将删除本机合并文件与记录，预计释放 " + bytes(mRow.optLong("bytes")) + "。原分集文件不受影响。")
+                        .setNegativeButton("保留", null)
+                        .setPositiveButton("确认删除", (dd, ww) -> deleteMergedVideo(mergedId))
+                        .show();
+                }
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+    private void deleteMergedVideo(long mergedId) {
+        if (loading) invalidateLoad();
+        downloadError = false;
+        final int ticket = ++generation;
+        loading = true;
+        state("正在删除合并视频…", true, null);
+        submit(ticket, () -> {
+            try {
+                TvDownloads.deleteMerged(this, mergedId);
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    loading = false;
+                    downloadsLayoutSignature = "";
+                    Toast.makeText(this, "已删除合并视频", Toast.LENGTH_SHORT).show();
+                    loadDownloads(true);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    loading = false;
+                    downloadError = true;
+                    state(TvUi.message(error), false, () -> deleteMergedVideo(mergedId));
+                });
+            }
+        });
+    }
+    private void confirmMergeSeries(TvDownloadGroups.SeriesGroup group, Set<Long> onlyIds) {
+        int count = onlyIds == null ? group.playableCount : onlyIds.size();
+        new AlertDialog.Builder(this)
+            .setTitle("无损合并为单个 MP4？")
+            .setMessage("将把《" + group.title + "》的 " + count + " 集已下载分集无损拼接为一个连续视频。\n合并期间请勿退出本页，大文件可能需要几十秒。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("开始合并", (d, w) -> mergeSeriesDownloads(group.seriesId, group.title, onlyIds, count))
+            .show();
+    }
+    private void mergeSeriesDownloads(String seriesId, String title, Set<Long> onlyIds, int expectedCount) {
+        if (loading) invalidateLoad();
+        downloadError = false;
+        final int ticket = ++generation;
+        loading = true;
+        state("正在无损合并《" + title + "》（约 " + expectedCount + " 集），请稍候…", true, null);
+        submit(ticket, () -> {
+            try {
+                JSONObject res = TvDownloads.mergeSeries(this, seriesId, onlyIds);
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    loading = false;
+                    downloadMultiSelect = false;
+                    selectedDownloadIds.clear();
+                    downloadsLayoutSignature = "";
+                    loadDownloads(true);
+                    final long mergedId = res.optLong("id", -1L);
+                    final String filePath = res.optString("filePath", "");
+                    final String rangeLabel = res.optString("rangeLabel", "");
+                    final int mergedCount = res.optInt("episodes", expectedCount);
+                    final long mergedBytes = res.optLong("bytes", 0L);
+                    final List<Long> srcIds = new ArrayList<>();
+                    JSONArray srcArr = res.optJSONArray("sourceIds");
+                    if (srcArr != null) {
+                        for (int i = 0; i < srcArr.length(); i++) {
+                            long sid = srcArr.optLong(i, 0L);
+                            if (sid != 0L) srcIds.add(sid);
+                        }
+                    }
+                    new AlertDialog.Builder(this)
+                        .setTitle("合并完成！")
+                        .setMessage("《" + title + "》" + (rangeLabel.isEmpty() ? "" : "（" + rangeLabel + "）")
+                            + "\n共合并 " + mergedCount + " 集 · 大小 " + bytes(mergedBytes)
+                            + "\n路径：" + filePath)
+                        .setPositiveButton("立即播放", (dd, ww) -> TvDownloads.playMerged(this, mergedId))
+                        .setNeutralButton("导出到公共目录", (dd, ww) -> {
+                            String exportName = TvDownloadExport.buildMergedExportName(title, rangeLabel, mergedCount);
+                            exportFileToPublic(new java.io.File(filePath), exportName);
+                        })
+                        .setNegativeButton("删除原分集(" + srcIds.size() + "集)", (dd, ww) -> {
+                            if (!srcIds.isEmpty()) {
+                                new AlertDialog.Builder(this)
+                                    .setTitle("删除已合并的原分集？")
+                                    .setMessage("将删除刚才参与合并的 " + srcIds.size() + " 集原文件以节省空间，保留合并后的完整视频。")
+                                    .setNegativeButton("保留", null)
+                                    .setPositiveButton("确认删除", (d2, w2) -> deleteDownloadsBatch(srcIds, "已合并原分集"))
+                                    .show();
+                            }
+                        })
+                        .show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    loading = false;
+                    downloadError = true;
+                    state("合并失败：" + TvUi.message(error), false, () -> loadDownloads(true));
+                    TvUi.error(this, "合并未完成：" + TvUi.message(error), null);
+                });
+            }
+        });
+    }
+    private void exportFileToPublic(java.io.File source, String displayName) {
+        if (source == null || !source.isFile()) {
+            TvUi.error(this, "源视频文件不存在，请刷新列表", null);
+            return;
+        }
+        final int ticket = generation;
+        state("正在导出视频到公共目录…", true, null);
+        submit(ticket, () -> {
+            try {
+                String dest = TvDownloadExport.exportToPublicFolder(this, source, displayName);
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    state("已导出到：" + dest, false, null);
+                    new AlertDialog.Builder(this)
+                        .setTitle("导出成功")
+                        .setMessage("已复制到公共目录：\n" + dest + "\n\n现在可以在电视的文件管理器、高清播放器或连接电脑/U盘直接复制。")
+                        .setPositiveButton("知道了", null)
+                        .show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!alive(ticket)) return;
+                    state("", false, null);
+                    TvUi.error(this, TvUi.message(error), null);
+                });
+            }
+        });
     }
     private void renderBatchCard(JSONObject batchSnap, boolean canReuse, int childIndex, String focusedTag) {
         boolean running = batchSnap.optBoolean("running");
@@ -1236,8 +1595,15 @@ public class TvNativeActivity extends Activity {
         } else {
             playOptionIndex = -1;
         }
+        final int mergeOptionIndex;
+        if (group.playableCount >= 2 && group.seriesId != null && !group.seriesId.isEmpty()) {
+            mergeOptionIndex = labels.size();
+            labels.add("合并本剧已下载分集（共 " + group.playableCount + " 集 · 无损 MP4）");
+        } else {
+            mergeOptionIndex = -1;
+        }
         final int browseOptionIndex = labels.size();
-        labels.add("查看本剧分集（单集播放 / 多选删除）");
+        labels.add("查看本剧分集（单集播放 / 多选合并 / 多选删除）");
         final int deleteOptionIndex = labels.size();
         labels.add("删除整部剧（共 " + group.totalCount + " 集 · " + bytes(group.totalBytes) + "）");
         new AlertDialog.Builder(this)
@@ -1245,6 +1611,8 @@ public class TvNativeActivity extends Activity {
             .setItems(labels.toArray(new String[0]), (dialog, which) -> {
                 if (which == playOptionIndex && resumeEp != null) {
                     TvDownloads.play(this, resumeEp);
+                } else if (which == mergeOptionIndex) {
+                    confirmMergeSeries(group, null);
                 } else if (which == browseOptionIndex) {
                     downloadSeriesKey = group.key;
                     downloadMultiSelect = false;
@@ -1260,12 +1628,16 @@ public class TvNativeActivity extends Activity {
     }
     private void showDownloadActions(JSONObject row, TvDownloadGroups.SeriesGroup group) {
         boolean playable = row.optBoolean("playable");
-        long rowId = row.optLong("id", -1L);
+        long rowId = row.optLong("id", 0L);
         int epIndex = TvDownloadGroups.episodeIndex(row);
         List<Long> idsUpTo = TvDownloadGroups.idsUpTo(group, rowId);
         List<String> labels = new ArrayList<>();
         final int playIdx = playable ? labels.size() : -1;
         if (playable) labels.add("离线播放本集");
+        final int exportIdx = playable ? labels.size() : -1;
+        if (playable) labels.add("导出本集到公共目录（Movies/菜喵红果）");
+        final int pathIdx = playable ? labels.size() : -1;
+        if (playable) labels.add("查看本集文件路径");
         final int delOneIdx = labels.size();
         labels.add(playable ? "删除本集" : "取消并删除本集");
         final int delUpToIdx = idsUpTo.size() > 1 ? labels.size() : -1;
@@ -1274,6 +1646,15 @@ public class TvNativeActivity extends Activity {
             .setItems(labels.toArray(new String[0]), (dialog, which) -> {
                 if (which == playIdx) {
                     TvDownloads.play(this, row);
+                } else if (which == exportIdx) {
+                    java.io.File src = TvDownloads.resolveDownloadFile(this, row);
+                    exportFileToPublic(src, TvDownloadExport.buildEpisodeExportName(group.title, epIndex));
+                } else if (which == pathIdx) {
+                    java.io.File src = TvDownloads.resolveDownloadFile(this, row);
+                    String p = src == null ? "（未定位到实体文件）" : src.getAbsolutePath();
+                    showScrollTextDialog("第 " + epIndex + " 集文件路径",
+                        p + "\n大小：" + (src == null ? "--" : bytes(src.length()))
+                            + "\n\n如需复制到电脑/手机，可在下载页点「路径与导出」→「局域网导出」。");
                 } else if (which == delOneIdx) {
                     new AlertDialog.Builder(this).setTitle("删除这个下载？")
                         .setMessage("将取消任务，并删除本机视频文件和下载记录。收藏和观看历史会保留。")
@@ -1410,14 +1791,14 @@ public class TvNativeActivity extends Activity {
             boolean dmrRun = dmrSt.optBoolean("running", false);
             String dmrLabel = !dmrOn ? "已关闭"
                 : dmrRun ? ("运行中 · " + dmrSt.optString("ip", "")) : "已开启（等待局域网）";
-            note("内置 DLNA / 红果直投接收端（" + dmrSt.optString("deviceName", "茂名红果 TV")
+            note("内置 DLNA / 红果直投接收端（" + dmrSt.optString("deviceName", "菜喵红果 TV")
                 + "）：支持红果手机免中转原生直投（整剧连播+弹幕）及哔哩哔哩/夸克等第三方 DLNA 投屏。");
             Button dmrToggle = settingRow("DLNA / 红果直投接收服务", dmrLabel);
             dmrToggle.setOnClickListener(view -> {
                 JSONObject nextSt = TvCastReceiver.setEnabled(this, !TvCastReceiver.isEnabled(this));
                 boolean nowOn = nextSt.optBoolean("enabled", false);
                 showSettings();
-                state(nowOn ? ("已开启投屏接收服务：" + nextSt.optString("deviceName", "茂名红果 TV")) : "已关闭内置投屏接收服务", false, null);
+                state(nowOn ? ("已开启投屏接收服务：" + nextSt.optString("deviceName", "菜喵红果 TV")) : "已关闭内置投屏接收服务", false, null);
             });
             note("手机扫码可推送红果分享链接直开剧集、TVBox/IPTV 订阅、EPG、搜词或一键备份；WebDAV 支持自动双向增量同步。");
             Button lanCompanion = settingRow("局域网扫码伴侣", "开启扫码推送");
@@ -1442,7 +1823,7 @@ public class TvNativeActivity extends Activity {
             automaticChecks.setOnClickListener(view -> saveAutomaticChecks(!updates.automaticChecksEnabled()));
             automaticChecks.setEnabled(!automaticChecksSaving);
             lastChecked = note("");
-            note("茂名红果 " + BuildConfig.VERSION_NAME + " · 独立安装，数据保存在此应用内");
+            note("菜喵红果 " + BuildConfig.VERSION_NAME + " · 独立安装，数据保存在此应用内");
             updateStatus = note("");
             checkUpdate = settingRow("检查新版本", "检查更新");
             checkUpdate.setOnClickListener(view -> { updates.manualCheck(); refreshUpdateStatus(); });
@@ -1730,6 +2111,7 @@ public class TvNativeActivity extends Activity {
     @Override protected void onDestroy() {
         destroyed = true; invalidateLoad(); handler.removeCallbacksAndMessages(null);
         TvSyncHelper.stopLanServer();
+        TvDownloadShareServer.stop();
         PlaybackSources.detachNative(lookup); if (updates != null) updates.destroy();
         worker.shutdownNow(); super.onDestroy();
     }

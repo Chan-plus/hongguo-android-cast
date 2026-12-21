@@ -131,7 +131,41 @@ public final class TvEnhancementsTest {
 
         // failedOrStaleIds & allIds
         checkEq(Arrays.asList(301L, 202L), TvDownloadGroups.failedOrStaleIds(rows), "failedOrStaleIds returns failed and deleting rows");
-        checkEq(Arrays.asList(101L, 201L, 102L, 301L, 103L, 202L), TvDownloadGroups.allIds(rows), "allIds returns all positive IDs");
+        checkEq(Arrays.asList(101L, 201L, 102L, 301L, 103L, 202L), TvDownloadGroups.allIds(rows), "allIds returns all non-zero IDs");
+
+        // Legacy negative IDs created by older BatchDownloadQueue builds must remain selectable/deletable
+        JSONArray legacyRows = new JSONArray()
+            .put(row(-987654321L, "900001", "一剑飞仙定江湖", "vid_1", 1, "success", 500, 500))
+            .put(row(-987654322L, "900001", "一剑飞仙定江湖", "vid_2", 2, "failed", 0, -1));
+        List<TvDownloadGroups.SeriesGroup> legacyGroups = TvDownloadGroups.group(legacyRows);
+        checkEq(Arrays.asList(-987654321L, -987654322L), TvDownloadGroups.idsOf(legacyGroups.get(0).episodes), "negative IDs preserved in idsOf");
+        checkEq(Arrays.asList(-987654321L, -987654322L), TvDownloadGroups.idsUpTo(legacyGroups.get(0), -987654322L), "negative IDs preserved in idsUpTo");
+        checkEq(Collections.singletonList(-987654322L), TvDownloadGroups.failedOrStaleIds(legacyRows), "negative failed IDs selectable");
+        checkEq(Arrays.asList(-987654321L, -987654322L), TvDownloadGroups.allIds(legacyRows), "negative IDs included in allIds");
+
+        // Large series (390 episodes, exceeding legacy 200 cap)
+        JSONArray large = new JSONArray();
+        for (int i = 1; i <= 390; i++) {
+            large.put(row(1000L + i, "700001", "长剧测试", "vid_" + i, i, "success", 1000, 1000));
+        }
+        List<TvDownloadGroups.SeriesGroup> largeGroups = TvDownloadGroups.group(large);
+        checkEq(1, largeGroups.size(), "390 episodes grouped into 1 series");
+        checkEq(390, largeGroups.get(0).totalCount, "390 episodes totalCount preserved");
+        checkEq(390, largeGroups.get(0).maxIndex, "390 episodes maxIndex preserved");
+        checkEq(390L * 1000L, largeGroups.get(0).totalBytes, "390 episodes bytes summed");
+
+        // Export filename helpers
+        checkEq("一剑飞仙_定江湖", TvDownloadGroups.sanitizeFileName("一剑飞仙/定江湖"), "sanitize strips slash");
+        checkEq("video", TvDownloadGroups.sanitizeFileName("..."), "sanitize defaults empty/dots to video");
+        checkEq("一剑飞仙定江湖_合并_第1–200集.mp4",
+            TvDownloadGroups.buildMergedExportName("一剑飞仙定江湖", "第 1–200 集", 200),
+            "merged export filename includes range");
+        checkEq("一剑飞仙定江湖_合并_12集.mp4",
+            TvDownloadGroups.buildMergedExportName("一剑飞仙定江湖", "", 12),
+            "merged export filename falls back to count");
+        checkEq("一剑飞仙定江湖_第007集.mp4",
+            TvDownloadGroups.buildEpisodeExportName("一剑飞仙定江湖", 7),
+            "episode export filename zero-pads index");
     }
 
     public static void main(String[] args) throws Exception {

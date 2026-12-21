@@ -19,6 +19,7 @@ import org.json.JSONObject;
 /** Process-scoped background batch download queue for Hongguo series.
  *  Continues resolving and enqueueing episodes even after leaving SeasonDetails. */
 final class BatchDownloadQueue {
+    static final int MAX_BATCH_EPISODES = 1000;
     interface Listener {
         void onBatchUpdate(JSONObject snapshot);
     }
@@ -97,8 +98,8 @@ final class BatchDownloadQueue {
         if (rawEpisodes == null || rawEpisodes.length() == 0) {
             throw new JSONException("请选择至少一集进行批量下载");
         }
-        if (rawEpisodes.length() > 200) {
-            throw new JSONException("单次批量下载最多 200 集");
+        if (rawEpisodes.length() > MAX_BATCH_EPISODES) {
+            throw new JSONException("单次批量下载最多 " + MAX_BATCH_EPISODES + " 集");
         }
         List<JSONObject> episodes = new ArrayList<>(rawEpisodes.length());
         int minIdx = Integer.MAX_VALUE;
@@ -148,8 +149,21 @@ final class BatchDownloadQueue {
             int epIndex = episode.optInt("index", 0);
             String vid = episode.optString("vid", "");
             try {
+                if (alreadyDownloaded(store, sid, vid, epIndex)) {
+                    JSONObject snap;
+                    synchronized (lock) {
+                        done++;
+                        succeeded++;
+                        updatedAt = System.currentTimeMillis();
+                        snap = snapshotLocked();
+                    }
+                    emit(snap);
+                    continue;
+                }
                 if (downloads == null) throw new Exception("系统下载服务不可用");
-                if (store.downloads().length() >= 200) throw new Exception("下载记录已达 200 条上限");
+                if (store.downloads().length() >= LibraryStore.MAX_DOWNLOADS) {
+                    throw new Exception("下载记录已达 " + LibraryStore.MAX_DOWNLOADS + " 条上限");
+                }
                 PlaybackSources.Plan plan = PlaybackSources.resolve(sid, vid, requestedQuality);
                 if (cancelRequested || Thread.currentThread().isInterrupted()) {
                     synchronized (lock) { stopped = true; }
@@ -207,19 +221,15 @@ final class BatchDownloadQueue {
             cache.protect(sid, vid, index, plan.requestedQuality);
             try {
                 File prepared = cache.fetch(sid, vid, index, plan, plan.requestedQuality);
-                File directory = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                if (directory == null || (!directory.isDirectory() && !directory.mkdirs()) || !directory.canWrite()) {
-                    directory = new File(appContext.getFilesDir(), "downloads");
-                    if (!directory.isDirectory() && !directory.mkdirs()) {
-                        throw new Exception("下载目录尚未准备");
-                    }
+                File externalDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                boolean internalOnly = !TvDownloads.isExternalDownloadsWritable(appContext);
+                File directory = internalOnly ? TvDownloads.internalDownloadsDir(appContext) : externalDir;
+                if (directory == null || (!directory.isDirectory() && !directory.mkdirs())) {
+                    throw new Exception("下载目录尚未准备");
                 }
                 target = new File(directory, sid + "_" + index + "_" + UUID.randomUUID() + ".mp4");
                 LegacyFiles.copy(prepared, target, false);
                 String itemTitle = series.getString("title") + " · 第 " + index + " 集";
-                boolean internalOnly = !directory.getAbsolutePath().startsWith(
-                    appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) == null
-                        ? "\0" : appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath());
                 if (!internalOnly) {
                     try {
                         downloadId = downloads.addCompletedDownload(itemTitle, "红果 · 已准备的视频", false,
@@ -229,9 +239,9 @@ final class BatchDownloadQueue {
                     }
                 }
                 if (downloadId < 0) {
-                    downloadId = -Math.abs(System.nanoTime() | 1L);
+                    downloadId = TvDownloads.allocateLocalDownloadId(store);
                 }
-                store.addPreparedDownload(downloadId, series, episode, directory, target);
+                store.addPreparedDownload(downloadId, series, episode, directory, target, internalOnly);
             } catch (Exception error) {
                 if (downloadId >= 0) downloads.remove(downloadId);
                 if (target != null) target.delete();
@@ -264,6 +274,24 @@ final class BatchDownloadQueue {
             downloads.remove(downloadId);
             throw error;
         }
+    }
+
+    private boolean alreadyDownloaded(LibraryStore store, String sid, String vid, int epIndex) {
+        if (store == null || sid == null || sid.isEmpty()) return false;
+        JSONArray existing = store.downloads();
+        for (int i = 0; i < existing.length(); i++) {
+            JSONObject row = existing.optJSONObject(i);
+            if (row == null || row.optBoolean("deleting")) continue;
+            JSONObject s = row.optJSONObject("series");
+            if (s == null || !sid.equals(s.optString("seriesId"))) continue;
+            JSONObject e = row.optJSONObject("episode");
+            boolean match = (!vid.isEmpty() && e != null && vid.equals(e.optString("vid")))
+                || (epIndex > 0 && row.optInt("index", -1) == epIndex);
+            if (!match) continue;
+            File file = TvDownloads.resolveDownloadFile(appContext, row);
+            if (file != null && file.isFile() && file.length() > 0L) return true;
+        }
+        return false;
     }
 
     private JSONObject snapshotLocked() {

@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -20,7 +21,8 @@ import org.json.JSONObject;
  * keeps its typed message from Mp4Concat instead of ever attempting a transcoding fallback.
  */
 final class MergeDownloads {
-    static final int MAX_EPISODES = 100;
+    static final int MAX_EPISODES = LibraryStore.MAX_MERGED_EPISODES;
+    static final long MAX_MERGED_BYTES = 3800L * 1024L * 1024L;
 
     static final class Source {
         final long id;final int index;final File file;
@@ -31,20 +33,27 @@ final class MergeDownloads {
 
     /** Collects completed files of one series: deduped by episode index, sorted ascending. */
     static List<Source> collect(Context context, JSONArray rows, String seriesId) throws IOException {
+        return collect(context, rows, seriesId, null);
+    }
+
+    /** Collects completed files of one series, optionally filtered to a specific set of download IDs. */
+    static List<Source> collect(Context context, JSONArray rows, String seriesId, Set<Long> onlyIds) throws IOException {
         if (seriesId == null || !seriesId.matches("\\d{1,30}")) throw new IOException("剧集编号无效");
-        File directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         Map<Integer, Source> byIndex = new HashMap<>();
         LinkedHashSet<String> problems = new LinkedHashSet<>();
         for (int at = 0; rows != null && at < rows.length(); at++) {
             JSONObject row = rows.optJSONObject(at);
-            if (row == null) continue;
+            if (row == null || row.optBoolean("deleting")) continue;
             JSONObject series = row.optJSONObject("series");
             if (series == null || !seriesId.equals(series.optString("seriesId"))) continue;
+            long rowId = row.optLong("id", 0L);
+            if (onlyIds != null && !onlyIds.isEmpty() && !onlyIds.contains(rowId)) continue;
             int index = row.optInt("index", -1);
             if (index < 1) continue;
+            File directory = TvDownloads.downloadDirectory(context, row);
             File file = fileOf(directory, row);
             if (file == null || !file.isFile() || file.length() <= 0) { problems.add("第 " + index + " 集的文件不存在"); continue; }
-            Source source = new Source(row.optLong("id", -1), index, file);
+            Source source = new Source(rowId, index, file);
             Source existing = byIndex.get(index);
             // The same episode may have been downloaded twice; the newest record wins.
             if (existing == null || source.id > existing.id) byIndex.put(index, source);
@@ -58,6 +67,13 @@ final class MergeDownloads {
         ordered.sort(Comparator.comparingInt(source -> source.index));
         if (ordered.size() < 2) throw new IOException("合并至少需要两集已完成的下载");
         if (ordered.size() > MAX_EPISODES) throw new IOException("一次最多合并 " + MAX_EPISODES + " 集");
+        long totalBytes = 0L;
+        for (Source source : ordered) {
+            totalBytes += source.file.length();
+            if (totalBytes > MAX_MERGED_BYTES) {
+                throw new IOException("单次合并总大小超过 3.8 GB，请使用多选分批合并");
+            }
+        }
         return ordered;
     }
 
