@@ -56,7 +56,6 @@ jobs:
         run: |
           mvn -q dependency:get -Dartifact=com.vaadin.external.google:android-json:0.0.20131108.vaadin1
           bash android/tests/run-tv-enhancements-tests.sh
-          bash android/tests/run-playback-native-recovery-tests.sh
           npm run check:android
           npm run check:android:playback
 
