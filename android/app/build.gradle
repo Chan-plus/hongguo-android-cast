@@ -7,6 +7,10 @@ def releaseSigning = providers.gradleProperty('hongguoReleaseSigning').orElse('n
 if (!(releaseSigning in ['none', 'compatible', 'external'])) {
     throw new GradleException('Unknown hongguoReleaseSigning mode')
 }
+def appIdSuffixExtra = providers.gradleProperty('hongguoAppIdSuffixExtra').orElse('').get()
+if (!(appIdSuffixExtra ==~ /^(\.[a-z][a-z0-9_]*)?$/)) {
+    throw new GradleException('Invalid hongguoAppIdSuffixExtra: must be empty or match .[a-z][a-z0-9_]*')
+}
 def externalSigning = [:]
 if (releaseSigning == 'external') {
     [KEYSTORE: 'HONGGUO_RELEASE_KEYSTORE', STORE_PASSWORD: 'HONGGUO_RELEASE_STORE_PASSWORD', KEY_ALIAS: 'HONGGUO_RELEASE_KEY_ALIAS'].each { name, environmentName ->
@@ -40,7 +44,7 @@ android {
         // Independent WebView-free TV line: own applicationId and version series, aligned with WebView features.
         tvNative {
             dimension 'device'
-            applicationIdSuffix '.tvnative'
+            applicationIdSuffix ".tvnative${appIdSuffixExtra}"
             versionCode 59
             versionName '0.1.58'
             buildConfigField 'boolean', 'IS_TV', 'true'

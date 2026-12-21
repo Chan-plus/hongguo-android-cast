@@ -1,0 +1,137 @@
+name: Build tvNative Release APKs
+
+on:
+  push:
+    branches:
+      - 'feat/**'
+  workflow_dispatch:
+    inputs:
+      coexist_package_id:
+        description: '追加 .diy 包名后缀以便与官方版共存测试'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-tvnative:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358 cmake;3.22.1 platforms;android-35 build-tools;35.0.0'
+
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build Android UI and source-module assets
+        run: |
+          npm run build:android:ui
+          node scripts/build-android-source-modules.cjs
+
+      - name: Compile check all flavors
+        run: |
+          gradle -p android :app:compilePhoneDebugJavaWithJavac :app:compileTvDebugJavaWithJavac :app:compileTvNativeDebugJavaWithJavac --no-daemon --console=plain
+
+      - name: Run unit and static regression tests
+        run: |
+          mvn -q dependency:get -Dartifact=com.vaadin.external.google:android-json:0.0.20131108.vaadin1
+          bash android/tests/run-tv-enhancements-tests.sh
+          bash android/tests/run-player-options-tests.sh
+          bash android/tests/run-playback-native-recovery-tests.sh
+          npm run check:android
+          npm run check:android:playback
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.HONGGUO_RELEASE_KEYSTORE_BASE64 }}
+          REL_STORE_PASSWORD: ${{ secrets.HONGGUO_RELEASE_STORE_PASSWORD }}
+          REL_KEY_ALIAS: ${{ secrets.HONGGUO_RELEASE_KEY_ALIAS }}
+          REL_KEY_PASSWORD: ${{ secrets.HONGGUO_RELEASE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${KEYSTORE_B64}" ]]; then
+            echo "${KEYSTORE_B64}" | base64 --decode > /tmp/release.keystore
+            echo "SIGNING_MODE=external" >> "$GITHUB_ENV"
+            echo "HONGGUO_RELEASE_KEYSTORE=/tmp/release.keystore" >> "$GITHUB_ENV"
+            echo "HONGGUO_RELEASE_STORE_PASSWORD=${REL_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "HONGGUO_RELEASE_KEY_ALIAS=${REL_KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "HONGGUO_RELEASE_KEY_PASSWORD=${REL_KEY_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            mkdir -p "$HOME/.android"
+            if [[ ! -f "$HOME/.android/debug.keystore" ]]; then
+              keytool -genkeypair -v \
+                -keystore "$HOME/.android/debug.keystore" \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "SIGNING_MODE=compatible" >> "$GITHUB_ENV"
+          fi
+
+      - name: Assemble tvNative release APKs
+        env:
+          COEXIST: ${{ inputs.coexist_package_id }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ "${COEXIST}" == "true" ]]; then
+            EXTRA_ARGS+=("-PhongguoAppIdSuffixExtra=.diy")
+          fi
+          gradle -p android :app:assembleTvNativeRelease "-PhongguoReleaseSigning=${SIGNING_MODE}" "${EXTRA_ARGS[@]}" --no-daemon --console=plain
+
+      - name: Collect and checksum APKs
+        env:
+          COEXIST: ${{ inputs.coexist_package_id }}
+        run: |
+          VERSION="$(awk '/tvNative \{/,/\}/ { if ($1 == "versionName") { gsub(/\047/, "", $2); print $2 } }' android/app/build.gradle | head -n 1)"
+          VERSION="${VERSION:-dev}"
+          SUFFIX=""
+          if [[ "${COEXIST}" == "true" ]]; then SUFFIX="-coexist"; fi
+          OUT="dist/tvnative-apks"
+          APK_DIR="android/app/build/outputs/apk/tvNative/release"
+          mkdir -p "$OUT"
+          for abi in armeabi-v7a arm64-v8a universal; do
+            SRC="${APK_DIR}/app-tvNative-${abi}-release.apk"
+            if [[ -f "$SRC" ]]; then
+              cp "$SRC" "${OUT}/HongguoNative-${VERSION}${SUFFIX}-tvNative-release-${SIGNING_MODE}-${abi}.apk"
+            fi
+          done
+          (cd "$OUT" && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh "$OUT"
+          {
+            echo "### tvNative Release APKs (${VERSION})"
+            echo ""
+            echo "- **小米电视（2020 年左右 / 32 位系统）优先安装**：\`*-armeabi-v7a.apk\`"
+            echo "- **64 位 Android TV / 盒子安装**：\`*-arm64-v8a.apk\`"
+            echo "- **不确定架构时安装**：\`*-universal.apk\`"
+            echo "- **签名模式**：\`${SIGNING_MODE}\`${SUFFIX:+（已追加 \`.diy\` 包名后缀，可与官方版共存）}"
+            echo ""
+            echo "\`\`\`"
+            cat "${OUT}/SHA256SUMS.txt"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hongguo-tvnative-apks
+          path: dist/tvnative-apks/
+          if-no-files-found: error
+          retention-days: 30
