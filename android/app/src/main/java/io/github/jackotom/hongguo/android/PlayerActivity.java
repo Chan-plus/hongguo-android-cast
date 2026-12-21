@@ -43,7 +43,7 @@ public final class PlayerActivity extends Activity {
     private final ExecutorService cacheWorker = Executors.newFixedThreadPool(2);
     private final Set<String> caching = Collections.newSetFromMap(new ConcurrentHashMap<String,Boolean>());
     private VideoView video;
-    private Object softLayer; private boolean softActive, sessionSoftFallback; private PreparedMedia adoptedMedia; private int softToken;
+    private Object softLayer; private boolean softActive, sessionSoftFallback; private String sessionSoftMode; private boolean triedMedia3ThisEpisode, triedVlcThisEpisode; private PreparedMedia adoptedMedia; private int softToken;
     private FrameLayout playerRoot;
     private MediaPlayer mediaPlayer;
     private String quality = "auto", actualQuality = "auto", protectedQuality = "auto";
@@ -171,8 +171,9 @@ public final class PlayerActivity extends Activity {
     private int lastGoodPosition, sourceShortEdge, automaticCeiling, protectedCeiling;
     private int pendingSeekTarget = -1;
     private long lastKnownDuration;
-    private Runnable playbackPrepareTimeout, bufferingTimeout;
-    private boolean decoderPreparing;
+    private Runnable playbackPrepareTimeout, bufferingTimeout, firstFrameTimeout;
+    private boolean decoderPreparing, videoFrameRendered, currentFromPrewarm;
+    private long videoStartWallMs;
     private long lastProgressSavedAt;
     private final RecoveryBudget recoveryBudget = new RecoveryBudget();
     static final class RecoveryBudget {
@@ -1420,6 +1421,37 @@ public final class PlayerActivity extends Activity {
     private void cancelPlaybackWatchdogs() {
         if (playbackPrepareTimeout != null) { main.removeCallbacks(playbackPrepareTimeout); playbackPrepareTimeout = null; }
         if (bufferingTimeout != null) { main.removeCallbacks(bufferingTimeout); bufferingTimeout = null; }
+        if (firstFrameTimeout != null) { main.removeCallbacks(firstFrameTimeout); firstFrameTimeout = null; }
+    }
+    private void cancelFirstFrameWatchdog() {
+        if (firstFrameTimeout != null) { main.removeCallbacks(firstFrameTimeout); firstFrameTimeout = null; }
+    }
+    private void armFirstFrameWatchdog(int token, VideoView view, boolean fromPrewarm) {
+        cancelFirstFrameWatchdog();
+        videoStartWallMs = SystemClock.elapsedRealtime();
+        if (videoFrameRendered || !validPlaybackCallback(token, view) || !prepared || completed
+                || userPaused || buffering || !isVideoForeground() || softActive || audioOnlyActive) {
+            return;
+        }
+        final long delay = (videoWidth <= 0 || videoHeight <= 0)
+            ? PlaybackFallbackPolicy.AUDIO_ONLY_NO_DIMENSION_TIMEOUT_MS
+            : (fromPrewarm ? PlaybackFallbackPolicy.PREWARM_FIRST_FRAME_TIMEOUT_MS : PlaybackFallbackPolicy.VIDEO_VIEW_FIRST_FRAME_TIMEOUT_MS);
+        final Runnable[] captured = new Runnable[1];
+        firstFrameTimeout = captured[0] = () -> {
+            if (firstFrameTimeout != captured[0]) return;
+            firstFrameTimeout = null;
+            if (!validPlaybackCallback(token, view)) return;
+            long elapsed = SystemClock.elapsedRealtime() - videoStartWallMs;
+            if (!PlaybackFallbackPolicy.isVideoViewBlackScreen(
+                    prepared, videoFrameRendered, buffering, completed, userPaused,
+                    isVideoForeground(), softActive, audioOnlyActive,
+                    videoWidth, videoHeight, elapsed, fromPrewarm)) {
+                return;
+            }
+            if (fromPrewarm) prewarmDisabled = true;
+            handleVideoNotPlaying(token, view, mediaPlayer, -9001);
+        };
+        main.postDelayed(firstFrameTimeout, delay);
     }
     private boolean validPlaybackCallback(int token, VideoView view) {
         return !destroyed && token == generation && view == video && !casting() && !castWasActive;
@@ -1514,6 +1546,7 @@ public final class PlayerActivity extends Activity {
         if (recovering) recoveryBudget.carry(previousToken, token); else { recoveryBudget.reset(token); lastMediaError = null; currentManual = false; currentCache = false; currentWeb = false; }
         pendingPipErrorMessage = null;
         resumeAt = Math.max(0, startAt); lastGoodPosition = resumeAt; pendingSeekTarget = -1; lastKnownDuration = 0L; prepared = false; completed = false; userPaused = remainPaused;
+        triedMedia3ThisEpisode = false; triedVlcThisEpisode = false; videoFrameRendered = false; currentFromPrewarm = false; videoStartWallMs = 0L;
         if (!recovering) {
             boolean allowQuiet = !casting() && !remainPaused && hudDialogs == 0 && !dragging && !touchingControls;
             silentEpisodeTransition = requestQuiet && allowQuiet;
@@ -1625,7 +1658,12 @@ public final class PlayerActivity extends Activity {
             if (audioDuckScale != BackgroundAudioPolicy.VOLUME_FULL) {
                 try { player.setVolume(audioDuckScale, audioDuckScale); } catch (RuntimeException ignored) { }
             }
-            if (isVideoForeground() && !userPaused) video.start();
+            if (isVideoForeground() && !userPaused) {
+                video.start();
+                videoFrameRendered = false;
+                currentFromPrewarm = false;
+                armFirstFrameWatchdog(token, targetView, false);
+            }
             recordProgress(targetSeries, target, resumeAt); renderStatus(); updateButtons();
             pruneCache();
             if (!offline && autoplay) {
@@ -1640,13 +1678,18 @@ public final class PlayerActivity extends Activity {
         view.setOnInfoListener((player, what, extra) -> {
             if (destroyed || token != generation || video != view) return false;
             if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                videoFrameRendered = true;
+                cancelFirstFrameWatchdog();
                 retireOldVideo();
                 silentEpisodeTransition = false; suppressActivityBarsOnSoftSwitch = false; updateControlsState();
             } else if (what == MEDIA_INFO_VIDEO_NOT_PLAYING) {
                 handleVideoNotPlaying(token, view, player, extra);
                 return true;
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START || what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                buffering = what == MediaPlayer.MEDIA_INFO_BUFFERING_START; updateBufferingWatchdog(token, view); updateControlsState();
+                buffering = what == MediaPlayer.MEDIA_INFO_BUFFERING_START;
+                if (buffering) cancelFirstFrameWatchdog();
+                else if (!videoFrameRendered) armFirstFrameWatchdog(token, view, currentFromPrewarm);
+                updateBufferingWatchdog(token, view); updateControlsState();
             }
             return false;
         });
@@ -1685,8 +1728,7 @@ public final class PlayerActivity extends Activity {
                     || extra == MediaPlayer.MEDIA_ERROR_MALFORMED;
                 if (decoderError) {
                     SoftDecoder.detachBrokenNuPlayer(view, player);
-                    if (!"hw".equals(decoderMode()) && launchSoftDecoder(token, adoptedMedia)) {
-                        sessionSoftFallback = true;
+                    if (!"hw".equals(decoderMode()) && launchFallbackDecoder(token, adoptedMedia)) {
                         return true;
                     }
                 }
@@ -1700,14 +1742,15 @@ public final class PlayerActivity extends Activity {
      *  hand off to Media3/soft decode in auto mode, or lower/surface an actionable error in hw mode. */
     private void handleVideoNotPlaying(int token, VideoView view, MediaPlayer player, int extra) {
         if (!validPlaybackCallback(token, view) || !isVideoForeground() || listenMode || softActive || audioOnlyActive) return;
+        cancelFirstFrameWatchdog();
         try { int pos = view.getCurrentPosition(); if (pos > 0) lastGoodPosition = pos; } catch (RuntimeException ignored) { }
         view.setOnInfoListener(null);
         SoftDecoder.detachBrokenNuPlayer(view, player);
-        if (!"hw".equals(decoderMode()) && launchSoftDecoder(token, adoptedMedia)) {
-            sessionSoftFallback = true;
+        if (!"hw".equals(decoderMode()) && launchFallbackDecoder(token, adoptedMedia)) {
             return;
         }
-        failCurrentMedia(token, "系统硬解无法渲染当前视频画面（805/" + extra + "），建议在播放设置切换为「自动」或「优先 Media3 播放」", true);
+        String hint = extra == -9001 ? "视频首帧渲染超时（黑屏有声）" : "系统硬解无法渲染当前视频画面（805/" + extra + "）";
+        failCurrentMedia(token, hint + "，建议在播放设置切换为「自动」或「Media3 兼容解码」", true);
     }
     private boolean recoverMedia(int token, int what, int extra, String reason) {
         if (!validPlaybackCallback(token, video)) return false;
@@ -2161,9 +2204,45 @@ public final class PlayerActivity extends Activity {
     /** Falls back to the built-in software decoder (tvNative ships libVLC) when the device cannot
      *  decode the source itself, e.g. H.265 on phones and TVs without hardware HEVC. Returns false
      *  when the layer is unavailable so the regular error flow continues. */
+    private boolean launchFallbackDecoder(int token, PreparedMedia media) {
+        if (destroyed || token != generation || isFinishing() || media == null || media.uri == null) return false;
+        String decMode = decoderMode();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String nextMode = PlaybackFallbackPolicy.nextFallbackMode(
+                decMode, SoftDecoder.hasMedia3(), SoftDecoder.hasVlc(),
+                triedMedia3ThisEpisode, triedVlcThisEpisode);
+            if (nextMode == null) return false;
+            if ("media3".equals(nextMode)) triedMedia3ThisEpisode = true;
+            else if ("sw".equals(nextMode)) triedVlcThisEpisode = true;
+            if (launchSoftDecoderWithMode(token, media, nextMode)) {
+                sessionSoftFallback = true;
+                sessionSoftMode = SoftDecoder.isMedia3Layer(softLayer) ? "media3" : "sw";
+                return true;
+            }
+        }
+        return false;
+    }
     private boolean launchSoftDecoder(int token, PreparedMedia media) {
+        String decMode = decoderMode();
+        String mode = "sw".equals(decMode) ? "sw"
+            : "media3".equals(decMode) ? "media3"
+            : (sessionSoftFallback && sessionSoftMode != null) ? sessionSoftMode
+            : decMode;
+        if ("auto".equals(mode)) {
+            String preferred = PlaybackFallbackPolicy.nextFallbackMode(
+                decMode, SoftDecoder.hasMedia3(), SoftDecoder.hasVlc(),
+                triedMedia3ThisEpisode, triedVlcThisEpisode);
+            if (preferred != null) mode = preferred;
+        }
+        boolean started = launchSoftDecoderWithMode(token, media, mode);
+        if (started) {
+            if (SoftDecoder.isMedia3Layer(softLayer)) triedMedia3ThisEpisode = true;
+            else if (SoftDecoder.isVlcLayer(softLayer)) triedVlcThisEpisode = true;
+        }
+        return started;
+    }
+    private boolean launchSoftDecoderWithMode(int token, PreparedMedia media, String mode) {
         if (destroyed || token != generation || isFinishing()) return false;
-        String mode = decoderMode();
         if (!SoftDecoder.available(mode) || media == null || media.uri == null) return false;
         PlaybackSources.Plan plan = media.plan;
         String userAgent = plan == null ? NetworkGuard.UA : plan.userAgent, referer = plan == null ? NetworkGuard.REFERER : plan.referer;
@@ -2171,7 +2250,10 @@ public final class PlayerActivity extends Activity {
         boolean startHidden = silentEpisodeTransition || screenLocked || isInPipMode();
         Object layer = null;
         if (softActive && softLayer != null) {
-            if (SoftDecoder.switchMedia(softLayer, media.uri, userAgent, referer, Math.max(0, lastGoodPosition), caption, startHidden)) {
+            boolean sameLayer = ("media3".equals(mode) && SoftDecoder.isMedia3Layer(softLayer))
+                || ("sw".equals(mode) && SoftDecoder.isVlcLayer(softLayer))
+                || "auto".equals(mode);
+            if (sameLayer && SoftDecoder.switchMedia(softLayer, media.uri, userAgent, referer, Math.max(0, lastGoodPosition), caption, startHidden)) {
                 layer = softLayer;
             } else {
                 SoftDecoder.stop(softLayer); softLayer = null; softActive = false;
@@ -2201,6 +2283,11 @@ public final class PlayerActivity extends Activity {
     private String decoderMode() {
         try { return PlayerOptions.decoder(PlayerOptions.read(this).optString("decoder", "auto")); }
         catch (Exception error) { return "auto"; }
+    }
+    private boolean prewarmEnabled() {
+        boolean def = PlaybackFallbackPolicy.defaultPrewarmEnabled(BuildConfig.NATIVE_UI, Build.VERSION.SDK_INT);
+        try { return PlayerOptions.read(this).optBoolean("prewarm", def); }
+        catch (Exception error) { return def; }
     }
     private final SoftDecoder.Host softHost = new SoftDecoder.Host() {
         @Override public JSONObject series() { return PlayerActivity.this.series; }
@@ -2295,9 +2382,24 @@ public final class PlayerActivity extends Activity {
         }
         @Override public void onSoftFailed(String message) {
             clearQueuedSoftNext();
-            softActive = false; SoftDecoder.stop(softLayer); softLayer = null;
+            Object failedLayer = softLayer;
+            boolean wasMedia3 = SoftDecoder.isMedia3Layer(failedLayer);
+            boolean wasVlc = SoftDecoder.isVlcLayer(failedLayer);
+            softActive = false; SoftDecoder.stop(failedLayer); softLayer = null;
+            if (wasMedia3) triedMedia3ThisEpisode = true;
+            if (wasVlc) triedVlcThisEpisode = true;
             if (destroyed) return;
-            main.post(() -> { if (!destroyed && !softActive) playbackError(softToken, message + "；原错误：" + lastMediaError); });
+            final int failedToken = softToken;
+            main.post(() -> {
+                if (destroyed || softActive) return;
+                if (failedToken == generation && adoptedMedia != null && !"hw".equals(decoderMode())) {
+                    if (launchFallbackDecoder(failedToken, adoptedMedia)) {
+                        Toast.makeText(PlayerActivity.this, "已自动切换至" + SoftDecoder.labelForLayer(softLayer), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                playbackError(failedToken, message + "；原错误：" + lastMediaError);
+            });
         }
     };
     private void updateDanmakuButton() {
@@ -2336,7 +2438,7 @@ public final class PlayerActivity extends Activity {
         if (castCommand("toggle", 0)) return;
         if (!prepared) return;
         if (video.isPlaying()) { video.pause(); userPaused = true; saveProgress(); }
-        else { if (completed) { pendingSeekTarget = -1; lastGoodPosition = 0; video.seekTo(0); completed = false; } video.start(); userPaused = false; }
+        else { if (completed) { pendingSeekTarget = -1; lastGoodPosition = 0; video.seekTo(0); completed = false; } video.start(); userPaused = false; if (!videoFrameRendered) armFirstFrameWatchdog(generation, video, currentFromPrewarm); }
         updateButtons();
     }
     private void seekBy(int delta) {
@@ -2460,7 +2562,7 @@ public final class PlayerActivity extends Activity {
                 scheduleSecondLookahead(token);
                 return;
             }
-            if (prewarmDisabled) {
+            if (prewarmDisabled || !prewarmEnabled()) {
                 scheduleSecondLookahead(token);
                 return;
             }
@@ -2548,6 +2650,7 @@ public final class PlayerActivity extends Activity {
         } catch (RejectedExecutionException ignored) { caching.remove(key); }
     }
     private void startPrewarm(int token, int nextIdx, JSONObject nextEp, Uri readyUri, String targetQuality, int targetCeiling, boolean isManual) {
+        if (!prewarmEnabled()) return;
         if (destroyed || !active || token != generation || softActive || audioOnlyActive || casting() || castWasActive
                 || !autoplay || sleepTimer.isEndOfEpisode() || prewarmDisabled || prewarm != null || qualitySwitch != null
                 || playerRoot == null || !prepared || completed || userPaused) return;
@@ -2642,6 +2745,7 @@ public final class PlayerActivity extends Activity {
         currentWeb = false;
         resumeAt = 0; lastGoodPosition = 0; pendingSeekTarget = -1;
         prepared = true; completed = false; buffering = false; userPaused = false; decoderPreparing = false;
+        videoFrameRendered = false; currentFromPrewarm = true; triedMedia3ThisEpisode = false; triedVlcThisEpisode = false;
         cancelPlaybackWatchdogs();
         if (danmaku != null) danmaku.suspend();
         videoWidth = job.videoWidth; videoHeight = job.videoHeight;
@@ -2673,7 +2777,10 @@ public final class PlayerActivity extends Activity {
         });
         applyAspectRatio();
         PlayerPipHelper.updateAspectRatio(this, videoWidth, videoHeight);
-        if (isVideoForeground()) video.start();
+        if (isVideoForeground()) {
+            video.start();
+            armFirstFrameWatchdog(token, video, true);
+        }
         if (old != null && old != video) {
             retireOldVideo();
             old.setOnPreparedListener(null);
@@ -3615,7 +3722,7 @@ public final class PlayerActivity extends Activity {
             mp.setOnErrorListener((failed, what, extra) -> {
                 if (destroyed || token != generation || localAudioToken != audioOnlyToken || audioOnlyPlayer != failed || !audioOnlyActive) return true;
                 stopAudioOnlyPlayer();
-                if (!"hw".equals(decoderMode()) && launchSoftDecoder(token, media)) {
+                if (!"hw".equals(decoderMode()) && launchFallbackDecoder(token, media)) {
                     syncListenNotification(false);
                     return true;
                 }
@@ -3627,7 +3734,7 @@ public final class PlayerActivity extends Activity {
             return true;
         } catch (Exception error) {
             stopAudioOnlyPlayer();
-            if (!"hw".equals(decoderMode()) && launchSoftDecoder(token, media)) {
+            if (!"hw".equals(decoderMode()) && launchFallbackDecoder(token, media)) {
                 syncListenNotification(false);
                 return true;
             }
@@ -4104,7 +4211,10 @@ public final class PlayerActivity extends Activity {
         }
         if (decoderPreparing && !casting() && !castWasActive) armPreparationTimeout(generation, video);
         updateBufferingWatchdog(generation, video);
-        if (!casting() && prepared && !completed && !userPaused) video.start();
+        if (!casting() && prepared && !completed && !userPaused) {
+            video.start();
+            if (!videoFrameRendered) armFirstFrameWatchdog(generation, video, currentFromPrewarm);
+        }
         if (pendingPipErrorMessage != null && !prepared && !softActive && !isInPipMode()) {
             String deferredError = pendingPipErrorMessage;
             pendingPipErrorMessage = null;

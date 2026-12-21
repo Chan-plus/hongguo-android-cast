@@ -85,6 +85,7 @@ public final class Media3VodLayer {
     private boolean started;
     private boolean silentStart;
     private boolean firstFrameRendered;
+    private boolean videoDisabled;
     private boolean fillScreen;
     private int speedIndex = 2;
     private int swallowUpKeyCode = KeyEvent.KEYCODE_UNKNOWN;
@@ -93,6 +94,7 @@ public final class Media3VodLayer {
     private float videoSar = 1f;
     private long lastReportAt;
     private Runnable watchdog;
+    private Runnable firstFrameWatchdog;
     private Runnable tickTask;
 
     /** Builds the fullscreen overlay and starts Media3 playback. Returns false on init failure. */
@@ -108,6 +110,7 @@ public final class Media3VodLayer {
         this.activity = activity;
         this.silentStart = startHidden;
         this.firstFrameRendered = false;
+        this.videoDisabled = false;
         this.pendingSeekMs = Math.max(0L, startAtMs);
         this.lastKnownTimeMs = this.pendingSeekMs;
         try {
@@ -197,11 +200,16 @@ public final class Media3VodLayer {
                         }
                         refreshUi();
                         syncHudEligibility();
-                    } else if (state == Player.STATE_BUFFERING) {
+                        if (!firstFrameRendered && player.isPlaying()) {
+                            armFirstFrameWatchdog();
+                        }
+                    } else if (state == Player.STATE_BUFFERING || state == Player.STATE_IDLE) {
+                        cancelFirstFrameWatchdog();
                         syncHudEligibility();
                     } else if (state == Player.STATE_ENDED) {
                         ended = true;
                         cancelWatchdog();
+                        cancelFirstFrameWatchdog();
                         if (hud != null) hud.quiet();
                         long finalPos = length > 0 ? length : Math.max(lastKnownTimeMs, Math.max(0L, player.getCurrentPosition()));
                         host.onSoftProgress(finalPos, Math.max(0L, length));
@@ -222,6 +230,7 @@ public final class Media3VodLayer {
                     lastKnownTimeMs = 0L;
                     lastReportAt = 0L;
                     cancelWatchdog();
+                    cancelFirstFrameWatchdog();
                     int idx = player.getCurrentMediaItemIndex();
                     if (idx > 0) {
                         try { player.removeMediaItems(0, idx); } catch (Throwable ignored) { }
@@ -246,11 +255,18 @@ public final class Media3VodLayer {
                 @Override public void onRenderedFirstFrame() {
                     if (ended) return;
                     firstFrameRendered = true;
+                    cancelFirstFrameWatchdog();
                     syncHudEligibility();
                 }
 
                 @Override public void onIsPlayingChanged(boolean isPlaying) {
                     if (!ended) {
+                        if (isPlaying && !firstFrameRendered && player != null
+                                && player.getPlaybackState() == Player.STATE_READY) {
+                            armFirstFrameWatchdog();
+                        } else if (!isPlaying) {
+                            cancelFirstFrameWatchdog();
+                        }
                         refreshToggle();
                         syncHudEligibility();
                     }
@@ -273,6 +289,7 @@ public final class Media3VodLayer {
                     ended = true;
                     silentStart = false;
                     cancelWatchdog();
+                    cancelFirstFrameWatchdog();
                     if (hud != null) hud.suspend();
                     String detail = error == null ? "" : error.getErrorCodeName();
                     host.onSoftFailed("Media3 兼容解码未成功" + (detail.isEmpty() ? "" : "（" + detail + "）"));
@@ -309,9 +326,11 @@ public final class Media3VodLayer {
             if (!normUa.equals(boundUa) || !normRef.equals(boundReferer)) return false;
         }
         cancelWatchdog();
+        cancelFirstFrameWatchdog();
         this.ended = false;
         this.started = false;
         this.firstFrameRendered = false;
+        this.videoDisabled = false;
         this.seeking = false;
         this.length = -1L;
         this.silentStart = startHidden;
@@ -429,6 +448,7 @@ public final class Media3VodLayer {
         ended = true;
         if (hud != null) hud.destroy();
         cancelWatchdog();
+        cancelFirstFrameWatchdog();
         stopTicking();
         releaseEngine();
         final View viewToRemove = overlay;
@@ -869,6 +889,13 @@ public final class Media3VodLayer {
     }
 
     public void setVideoDisabled(boolean disabled) {
+        this.videoDisabled = disabled;
+        if (disabled) {
+            cancelFirstFrameWatchdog();
+        } else if (player != null && !ended && !firstFrameRendered
+                && player.getPlaybackState() == Player.STATE_READY && player.isPlaying()) {
+            armFirstFrameWatchdog();
+        }
         DefaultTrackSelector selector = trackSelector;
         if (selector == null || ended) return;
         try {
@@ -921,6 +948,28 @@ public final class Media3VodLayer {
 
     private void cancelWatchdog() {
         if (watchdog != null) { main.removeCallbacks(watchdog); watchdog = null; }
+    }
+
+    private void armFirstFrameWatchdog() {
+        if (ended || firstFrameRendered || videoDisabled || player == null || seeking) return;
+        cancelFirstFrameWatchdog();
+        final Runnable[] captured = new Runnable[1];
+        firstFrameWatchdog = captured[0] = () -> {
+            if (firstFrameWatchdog != captured[0]) return;
+            firstFrameWatchdog = null;
+            if (ended || player == null || firstFrameRendered || videoDisabled || seeking) return;
+            if (player.getPlaybackState() != Player.STATE_READY || !player.isPlaying()) return;
+            ended = true;
+            silentStart = false;
+            cancelWatchdog();
+            if (hud != null) hud.suspend();
+            if (host != null) host.onSoftFailed("Media3 硬解未能渲染视频画面，正在切换软解");
+        };
+        main.postDelayed(firstFrameWatchdog, PlaybackFallbackPolicy.MEDIA3_FIRST_FRAME_TIMEOUT_MS);
+    }
+
+    private void cancelFirstFrameWatchdog() {
+        if (firstFrameWatchdog != null) { main.removeCallbacks(firstFrameWatchdog); firstFrameWatchdog = null; }
     }
 
     private void refreshUi() {

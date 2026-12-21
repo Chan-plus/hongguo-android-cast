@@ -74,6 +74,14 @@ final class SoftDecoder {
         return labelForClass(resolveLayerClass(mode));
     }
 
+    static boolean isMedia3Layer(Object layer) {
+        return layer != null && layer.getClass().getSimpleName().startsWith("Media3");
+    }
+
+    static boolean isVlcLayer(Object layer) {
+        return layer != null && layer.getClass().getSimpleName().startsWith("Vlc");
+    }
+
     static String labelForLayer(Object layer) {
         return layer == null ? label() : labelForClass(layer.getClass());
     }

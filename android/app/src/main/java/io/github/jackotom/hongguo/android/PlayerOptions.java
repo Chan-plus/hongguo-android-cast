@@ -103,13 +103,19 @@ final class PlayerOptions {
         try { decoder = decoder(prefs.getString("decoder", "auto")); } catch (RuntimeException ignored) { }
         try { autoBackgroundAudio = "true".equals(prefs.getString("autoBackgroundAudio", "false")); } catch (RuntimeException ignored) { }
         try { tvPortrait = "true".equals(prefs.getString("tvPortrait", "false")); } catch (RuntimeException ignored) { }
-        return new JSONObject()
+        JSONObject result = new JSONObject()
             .put("quality", selected)
             .put("speed", (double) rate)
             .put("danmaku", danmaku)
             .put("decoder", decoder)
             .put("autoBackgroundAudio", autoBackgroundAudio)
             .put("tvPortrait", tvPortrait);
+        String rawPrewarm = null;
+        try { rawPrewarm = prefs.getString("prewarm", null); } catch (RuntimeException ignored) { }
+        if ("true".equals(rawPrewarm) || "false".equals(rawPrewarm)) {
+            result.put("prewarm", "true".equals(rawPrewarm));
+        }
+        return result;
     }
     /** Validate the whole update before committing either field. A failed commit is not success. */
     static synchronized JSONObject update(Context context, JSONObject changes) throws Exception {
@@ -121,6 +127,9 @@ final class PlayerOptions {
         String decoder = prior.getString("decoder");
         boolean autoBackgroundAudio = prior.optBoolean("autoBackgroundAudio", false);
         boolean tvPortrait = prior.optBoolean("tvPortrait", false);
+        boolean hasPriorPrewarm = prior.has("prewarm");
+        boolean prewarm = prior.optBoolean("prewarm", true);
+        boolean hasPrewarm = hasPriorPrewarm;
         if (changes.has("quality")) {
             Object value = changes.get("quality");
             if (!(value instanceof String)) throw new IllegalArgumentException("清晰度设置无效");
@@ -148,38 +157,47 @@ final class PlayerOptions {
             if (!(changes.opt("tvPortrait") instanceof Boolean)) throw new IllegalArgumentException("画面方向开关无效");
             tvPortrait = changes.getBoolean("tvPortrait");
         }
+        if (changes.has("prewarm")) {
+            if (!(changes.opt("prewarm") instanceof Boolean)) throw new IllegalArgumentException("下集预热开关无效");
+            prewarm = changes.getBoolean("prewarm");
+            hasPrewarm = true;
+        }
         SharedPreferences prefs = preferences(context);
         boolean committed = false;
         try {
-            committed = prefs.edit()
+            SharedPreferences.Editor editor = prefs.edit()
                 .putString("quality", selected)
                 .putString("speed", Float.toString(rate))
                 .putString("danmaku", Boolean.toString(danmaku))
                 .putString("decoder", decoder)
                 .putString("autoBackgroundAudio", Boolean.toString(autoBackgroundAudio))
-                .putString("tvPortrait", Boolean.toString(tvPortrait))
-                .commit();
+                .putString("tvPortrait", Boolean.toString(tvPortrait));
+            if (hasPrewarm) editor.putString("prewarm", Boolean.toString(prewarm));
+            committed = editor.commit();
         } finally {
             // Android updates memory before reporting a disk-write failure. Restore that memory
             // too, so another Activity never observes a change which this call rejected.
             if (!committed) try {
-                prefs.edit()
+                SharedPreferences.Editor rollback = prefs.edit()
                     .putString("quality", prior.getString("quality"))
                     .putString("speed", Float.toString((float) prior.getDouble("speed")))
                     .putString("danmaku", prior.getBoolean("danmaku") ? "true" : "false")
                     .putString("decoder", prior.getString("decoder"))
                     .putString("autoBackgroundAudio", prior.optBoolean("autoBackgroundAudio", false) ? "true" : "false")
-                    .putString("tvPortrait", prior.optBoolean("tvPortrait", false) ? "true" : "false")
-                    .commit();
+                    .putString("tvPortrait", prior.optBoolean("tvPortrait", false) ? "true" : "false");
+                rollback.putString("prewarm", hasPriorPrewarm ? Boolean.toString(prior.optBoolean("prewarm", true)) : "");
+                rollback.commit();
             } catch (RuntimeException ignored) { }
         }
         if (!committed) throw new IllegalStateException("播放设置保存未成功");
-        return new JSONObject()
+        JSONObject updated = new JSONObject()
             .put("quality", selected)
             .put("speed", (double) rate)
             .put("danmaku", danmaku)
             .put("decoder", decoder)
             .put("autoBackgroundAudio", autoBackgroundAudio)
             .put("tvPortrait", tvPortrait);
+        if (hasPrewarm) updated.put("prewarm", prewarm);
+        return updated;
     }
 }
