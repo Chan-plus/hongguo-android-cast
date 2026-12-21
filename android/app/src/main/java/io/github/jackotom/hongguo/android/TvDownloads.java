@@ -11,6 +11,9 @@ import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -221,6 +224,40 @@ final class TvDownloads {
             activity.startActivity(Intent.createChooser(view, label));
             return null;
         } catch (Exception error) { return TvUi.message(error); }
+    }
+    static final class BatchDeleteResult {
+        final int requested;
+        final int deleted;
+        final List<String> errors;
+        BatchDeleteResult(int requested, int deleted, List<String> errors) {
+            this.requested = requested;
+            this.deleted = deleted;
+            this.errors = errors;
+        }
+    }
+    interface DeleteProgress { void onStep(int done, int total, long id); }
+    static BatchDeleteResult deleteBatch(Context context, List<Long> ids, DeleteProgress progress) {
+        List<Long> unique = new ArrayList<>();
+        if (ids != null) {
+            LinkedHashSet<Long> seen = new LinkedHashSet<>();
+            for (Long raw : ids) {
+                if (raw != null && raw > 0L && seen.add(raw)) unique.add(raw);
+            }
+        }
+        int deleted = 0;
+        List<String> errors = new ArrayList<>();
+        for (int i = 0; i < unique.size(); i++) {
+            long id = unique.get(i);
+            try {
+                delete(context, id);
+                deleted++;
+            } catch (Exception error) {
+                String msg = TvUi.message(error);
+                errors.add(msg == null || msg.isEmpty() ? ("记录 " + id + " 删除失败") : msg);
+            }
+            if (progress != null) progress.onStep(i + 1, unique.size(), id);
+        }
+        return new BatchDeleteResult(unique.size(), deleted, errors);
     }
     static JSONObject delete(Context context, long id) throws Exception {
         DownloadManager service = manager(context); Object owner = new Object();

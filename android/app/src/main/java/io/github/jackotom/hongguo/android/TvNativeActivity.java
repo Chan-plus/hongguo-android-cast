@@ -42,6 +42,11 @@ public class TvNativeActivity extends Activity {
     private int feedOffset;
     private String feedSession = "";
     private String libraryOwnerStamp = "";
+    private String downloadSeriesKey = "";
+    private String lastFocusedSeriesKey = "";
+    private String downloadsLayoutSignature = "";
+    private boolean downloadMultiSelect;
+    private final Set<Long> selectedDownloadIds = new HashSet<>();
     private LinearLayout header, navContainer, secondary, filterRow, stateRow, emptyPanel, pagePanel;
     private HorizontalScrollView filterScroll;
     private FrameLayout content;
@@ -86,6 +91,8 @@ public class TvNativeActivity extends Activity {
             String savedTheme = saved.getString("catalogTheme", "");
             catalogTheme = savedTheme != null && savedTheme.matches("cate_\\d{1,8}") ? savedTheme : "";
             libraryView = saved.getString("libraryView", "favorites");
+            downloadSeriesKey = saved.getString("downloadSeriesKey", "");
+            if (downloadSeriesKey == null) downloadSeriesKey = "";
         }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -202,6 +209,13 @@ public class TvNativeActivity extends Activity {
                 else if ("iptv".equals(key)) TvPlay.launch(this, new Intent(this, TvIptvActivity.class));
                 else if ("sources".equals(key)) TvPlay.launch(this, new Intent(this, TvSourcesActivity.class));
                 else if ("tvbox".equals(key)) TvPlay.launch(this, new Intent(this, TvBoxNativeActivity.class));
+                else if ("downloads".equals(key) && mode.equals("downloads") && !downloadSeriesKey.isEmpty()) {
+                    lastFocusedSeriesKey = downloadSeriesKey;
+                    downloadSeriesKey = "";
+                    downloadMultiSelect = false;
+                    selectedDownloadIds.clear();
+                    loadDownloads(false);
+                }
                 else if (!mode.equals(key)) select(key, category);
             });
             float weight = destination[1].length() >= 4 ? 1.45f : destination[1].length() == 3 ? 1.2f : 1f;
@@ -227,6 +241,8 @@ public class TvNativeActivity extends Activity {
         boolean categoryChanged = !category.equals(nextCategory);
         invalidateLoad(); mode = nextMode; category = nextCategory; page = totalPages = 1; downloadError = false;
         feedOffset = 0; feedSession = "";
+        if (!"downloads".equals(nextMode)) { downloadMultiSelect = false; selectedDownloadIds.clear(); }
+        downloadsLayoutSignature = "";
         if (categoryChanged) { catalogTheme = ""; catalogSort = "hot_score"; }
         items.clear(); adapter.notifyDataSetChanged(); more.setVisibility(View.GONE);
         pageScroll.setVisibility(View.GONE); emptyPanel.setVisibility(View.GONE); grid.setVisibility(View.VISIBLE);
@@ -825,97 +841,449 @@ public class TvNativeActivity extends Activity {
             try {
                 JSONArray rows = TvDownloads.rows(this);
                 JSONObject batchSnap = BatchDownloadQueue.shared(this).status();
+                Map<String, JSONObject> historyBySeries = new HashMap<>();
+                try {
+                    LibraryStore store = new LibraryStore(this);
+                    List<TvDownloadGroups.SeriesGroup> groups = TvDownloadGroups.group(rows);
+                    for (TvDownloadGroups.SeriesGroup group : groups) {
+                        if (group.seriesId == null || group.seriesId.isEmpty()) continue;
+                        try {
+                            JSONObject hist = store.seriesHistory(group.seriesId);
+                            if (hist != null) historyBySeries.put(group.seriesId, hist);
+                        } catch (Exception ignored) { }
+                    }
+                } catch (Exception ignored) { }
                 runOnUiThread(() -> {
                     if (!alive(ticket) || !mode.equals("downloads")) return;
-                    loading = false; downloadError = false; state("", false, null); pageSummary.setText(rows.length() + " 集");
+                    loading = false; downloadError = false; state("", false, null);
                     boolean hasBatch = batchSnap != null && (batchSnap.optBoolean("running") || batchSnap.optInt("total") > 0);
-                    if (rows.length() == 0 && !hasBatch) { empty("还没有下载", "打开短剧详情，选择单集下载或后台批量下载。本页展示原生版的本机下载。", "去发现短剧", () -> select("catalog", category)); return; }
+                    if (rows.length() == 0 && !hasBatch) {
+                        downloadSeriesKey = "";
+                        downloadMultiSelect = false;
+                        selectedDownloadIds.clear();
+                        downloadsLayoutSignature = "";
+                        pageSummary.setText("0 集");
+                        empty("还没有下载", "打开短剧详情，选择单集下载或后台批量下载。本页展示原生版的本机下载。", "去发现短剧", () -> select("catalog", category));
+                        return;
+                    }
                     emptyPanel.setVisibility(View.GONE); grid.setVisibility(View.GONE); pageScroll.setVisibility(View.VISIBLE);
-                    renderDownloads(rows, batchSnap);
+                    renderDownloads(rows, batchSnap, historyBySeries);
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> { if (alive(ticket)) { loading = false; downloadError = true; state(TvUi.message(error), false, () -> loadDownloads(true)); if (pagePanel.getChildCount() == 0) empty("下载读取未完成", TvUi.message(error), "重新读取", () -> loadDownloads(true)); } });
             }
         });
     }
-    private void renderDownloads(JSONArray rows, JSONObject batchSnap) {
-        // Update existing buttons in place so the remote focus and scroll position survive polling.
-        String focusedId = pagePanel.findFocus() == null ? "" : String.valueOf(pagePanel.findFocus().getTag());
+    private void renderDownloads(JSONArray rows, JSONObject batchSnap, Map<String, JSONObject> historyBySeries) {
+        View focusedView = pagePanel.findFocus();
+        String focusedTag = focusedView == null || focusedView.getTag() == null ? "" : String.valueOf(focusedView.getTag());
         int scrollY = pageScroll.getScrollY();
         boolean showBatch = batchSnap != null && (batchSnap.optBoolean("running") || batchSnap.optInt("total") > 0);
-        int expectedCount = rows.length() + (showBatch ? 1 : 0);
-        boolean sameRows = pagePanel.getChildCount() == expectedCount;
-        int rowStartIndex = showBatch ? 1 : 0;
-        if (sameRows && showBatch && !"batch-card".equals(String.valueOf(pagePanel.getChildAt(0).getTag()))) {
-            sameRows = false;
+
+        List<TvDownloadGroups.SeriesGroup> groups = TvDownloadGroups.group(rows);
+        TvDownloadGroups.SeriesGroup activeGroup = null;
+        if (!downloadSeriesKey.isEmpty()) {
+            for (TvDownloadGroups.SeriesGroup group : groups) {
+                if (downloadSeriesKey.equals(group.key)) { activeGroup = group; break; }
+            }
+            if (activeGroup == null) {
+                downloadSeriesKey = "";
+                downloadMultiSelect = false;
+                selectedDownloadIds.clear();
+            }
         }
-        if (sameRows) for (int i = 0; i < rows.length(); i++) {
-            JSONObject row = rows.optJSONObject(i);
-            View child = pagePanel.getChildAt(rowStartIndex + i);
-            if (!(child instanceof Button) || !String.valueOf(row == null ? -1 : row.optLong("id")).equals(String.valueOf(child.getTag()))) { sameRows = false; break; }
+
+        if (activeGroup == null) {
+            renderDownloadsLevel1(rows, groups, batchSnap, showBatch, historyBySeries, focusedTag, scrollY);
+        } else {
+            renderDownloadsLevel2(rows, activeGroup, batchSnap, showBatch, historyBySeries, focusedTag, scrollY);
         }
-        if (!sameRows) pagePanel.removeAllViews();
+    }
+    private void renderDownloadsLevel1(JSONArray rows, List<TvDownloadGroups.SeriesGroup> groups,
+                                       JSONObject batchSnap, boolean showBatch,
+                                       Map<String, JSONObject> historyBySeries,
+                                       String focusedTag, int scrollY) {
+        long totalAllBytes = 0L;
+        for (TvDownloadGroups.SeriesGroup group : groups) totalAllBytes += group.totalBytes;
+        List<Long> failedIds = TvDownloadGroups.failedOrStaleIds(rows);
+        pageSummary.setText(groups.size() + " 部剧 · " + rows.length() + " 集 · " + bytes(totalAllBytes));
+
+        StringBuilder sig = new StringBuilder("L1|b=").append(showBatch)
+            .append("|f=").append(failedIds.size() > 0)
+            .append("|a=").append(rows.length() > 0);
+        for (TvDownloadGroups.SeriesGroup group : groups) sig.append('|').append(group.key);
+        String signature = sig.toString();
+        boolean canReuse = signature.equals(downloadsLayoutSignature);
+
+        int idx = 0;
+        if (!canReuse) {
+            pagePanel.removeAllViews();
+            downloadsLayoutSignature = signature;
+        }
+        if (rows.length() > 0) {
+            LinearLayout toolbar = canReuse && idx < pagePanel.getChildCount() && pagePanel.getChildAt(idx) instanceof LinearLayout
+                ? (LinearLayout) pagePanel.getChildAt(idx)
+                : TvUi.row(this);
+            toolbar.setTag("dl-toolbar-l1");
+            if (!canReuse) {
+                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+                tp.bottomMargin = dp(10);
+                pagePanel.addView(toolbar, tp);
+            } else {
+                toolbar.removeAllViews();
+            }
+            if (!failedIds.isEmpty()) {
+                Button cleanFailed = smallButton("清理失效 (" + failedIds.size() + ")");
+                cleanFailed.setTag("dl-clean-failed");
+                final long totalFailed = failedIds.size();
+                cleanFailed.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("清理失效下载？")
+                    .setMessage("将删除 " + totalFailed + " 条失败或未完成删除的记录及对应残留文件。已完成的视频会保留。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认清理", (d, w) -> deleteDownloadsBatch(failedIds, "失效下载"))
+                    .show());
+                LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, dp(42));
+                fp.rightMargin = dp(8);
+                toolbar.addView(cleanFailed, fp);
+                if ("dl-clean-failed".equals(focusedTag)) cleanFailed.requestFocus();
+            }
+            Button clearAll = smallButton("清空全部 (" + rows.length() + " 集)");
+            clearAll.setTag("dl-clear-all");
+            final int dramaCount = groups.size();
+            final int epCount = rows.length();
+            final long freedBytes = totalAllBytes;
+            clearAll.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("清空全部下载？")
+                .setMessage("将删除 " + dramaCount + " 部剧共 " + epCount + " 集本机视频，预计释放 " + bytes(freedBytes) + "。收藏和观看历史会保留。")
+                .setNegativeButton("保留", null)
+                .setPositiveButton("确认清空", (d, w) -> deleteDownloadsBatch(TvDownloadGroups.allIds(rows), "全部下载"))
+                .show());
+            toolbar.addView(clearAll, new LinearLayout.LayoutParams(-2, dp(42)));
+            if ("dl-clear-all".equals(focusedTag)) clearAll.requestFocus();
+            idx++;
+        }
         if (showBatch) {
-            boolean running = batchSnap.optBoolean("running");
-            String bTitle = batchSnap.optString("title", "短剧");
-            int done = batchSnap.optInt("done"), total = batchSnap.optInt("total"), succ = batchSnap.optInt("succeeded");
-            JSONArray fails = batchSnap.optJSONArray("failed");
-            int failCount = fails == null ? 0 : fails.length();
-            String summary = (running ? "后台批量下载中：" : batchSnap.optBoolean("stopped") ? "批量下载已停止：" : "批量下载完成：")
-                + bTitle + "（" + done + "/" + total + "，成功 " + succ + (failCount > 0 ? "，失败 " + failCount : "") + "）";
-            Button batchCard = sameRows ? (Button) pagePanel.getChildAt(0) : TvUi.button(this, "");
-            batchCard.setTag("batch-card");
-            batchCard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            batchCard.setTextSize(15);
-            batchCard.setText(summary + (running ? "\n按确认键停止后台批量下载" : ""));
-            batchCard.setSelected(running);
-            batchCard.setOnClickListener(v -> {
-                if (running) {
-                    new AlertDialog.Builder(this).setTitle("停止后台批量下载？")
-                        .setMessage("已入队的集数会保留，未解析的集数将不再加入。")
-                        .setNegativeButton("继续下载", null)
-                        .setPositiveButton("停止", (d, w) -> {
-                            BatchDownloadQueue.shared(this).cancel();
-                            loadDownloads(false);
-                        }).show();
+            renderBatchCard(batchSnap, canReuse, idx, focusedTag);
+            idx++;
+        }
+        String restoreSeriesTag = !focusedTag.isEmpty() ? focusedTag
+            : (!lastFocusedSeriesKey.isEmpty() ? ("series:" + lastFocusedSeriesKey) : "");
+        if (!lastFocusedSeriesKey.isEmpty() && !canReuse) lastFocusedSeriesKey = "";
+        for (int i = 0; i < groups.size(); i++) {
+            final TvDownloadGroups.SeriesGroup group = groups.get(i);
+            Button button = canReuse && (idx + i) < pagePanel.getChildCount() && pagePanel.getChildAt(idx + i) instanceof Button
+                ? (Button) pagePanel.getChildAt(idx + i)
+                : TvUi.button(this, "");
+            String tag = "series:" + group.key;
+            button.setTag(tag);
+            button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            button.setTextSize(15);
+            button.setAllCaps(false);
+            StringBuilder line1 = new StringBuilder(group.title)
+                .append(" · ").append(group.playableCount).append('/').append(group.totalCount).append(" 集")
+                .append(" · ").append(bytes(group.totalBytes));
+            if (group.activeCount > 0) line1.append(" · 下载中 ").append(group.activeCount);
+            if (group.failedCount > 0) line1.append(" · 失败 ").append(group.failedCount);
+            String range = group.minIndex == group.maxIndex
+                ? ("第 " + group.minIndex + " 集")
+                : ("第 " + group.minIndex + "–" + group.maxIndex + " 集");
+            button.setText(line1 + "\n" + range + " · 确认键：连播 / 分集 / 删整部剧");
+            button.setContentDescription(button.getText());
+            final JSONObject history = historyBySeries == null ? null : historyBySeries.get(group.seriesId);
+            button.setOnClickListener(view -> showSeriesDownloadActions(group, history));
+            if (!canReuse) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                params.bottomMargin = dp(8);
+                pagePanel.addView(button, params);
+                if (restoreSeriesTag.equals(tag)) button.requestFocus();
+            }
+        }
+        if (!canReuse) pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
+    }
+    private void renderDownloadsLevel2(JSONArray rows, TvDownloadGroups.SeriesGroup activeGroup,
+                                       JSONObject batchSnap, boolean showBatch,
+                                       Map<String, JSONObject> historyBySeries,
+                                       String focusedTag, int scrollY) {
+        Set<Long> validIds = new HashSet<>(TvDownloadGroups.idsOf(activeGroup.episodes));
+        selectedDownloadIds.retainAll(validIds);
+        pageSummary.setText(activeGroup.title + " · " + activeGroup.totalCount + " 集 · " + bytes(activeGroup.totalBytes));
+
+        StringBuilder sig = new StringBuilder("L2|k=").append(activeGroup.key)
+            .append("|m=").append(downloadMultiSelect)
+            .append("|b=").append(showBatch)
+            .append("|p=").append(activeGroup.playableCount > 0);
+        for (JSONObject row : activeGroup.episodes) sig.append('|').append(row.optLong("id"));
+        String signature = sig.toString();
+        boolean canReuse = signature.equals(downloadsLayoutSignature);
+
+        int idx = 0;
+        if (!canReuse) {
+            pagePanel.removeAllViews();
+            downloadsLayoutSignature = signature;
+        }
+        final JSONObject history = historyBySeries == null ? null : historyBySeries.get(activeGroup.seriesId);
+        LinearLayout toolbar = canReuse && idx < pagePanel.getChildCount() && pagePanel.getChildAt(idx) instanceof LinearLayout
+            ? (LinearLayout) pagePanel.getChildAt(idx)
+            : TvUi.row(this);
+        toolbar.setTag("dl-toolbar-l2");
+        if (!canReuse) {
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+            tp.bottomMargin = dp(10);
+            pagePanel.addView(toolbar, tp);
+        } else {
+            toolbar.removeAllViews();
+        }
+        Button backBtn = smallButton("← 返回剧集");
+        backBtn.setTag("dl-back");
+        backBtn.setOnClickListener(v -> {
+            lastFocusedSeriesKey = activeGroup.key;
+            downloadSeriesKey = "";
+            downloadMultiSelect = false;
+            selectedDownloadIds.clear();
+            downloadsLayoutSignature = "";
+            renderDownloads(rows, batchSnap, historyBySeries);
+        });
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, dp(42));
+        bp.rightMargin = dp(8);
+        toolbar.addView(backBtn, bp);
+        if ("dl-back".equals(focusedTag)) backBtn.requestFocus();
+
+        final Button[] deleteSelectedRef = new Button[1];
+        if (!downloadMultiSelect) {
+            if (activeGroup.playableCount > 0) {
+                Button playAll = smallButton("离线连播");
+                playAll.setTag("dl-play-series");
+                playAll.setOnClickListener(v -> {
+                    JSONObject startEp = TvDownloadGroups.pickResumeEpisode(activeGroup, history);
+                    if (startEp != null) TvDownloads.play(this, startEp);
+                });
+                LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-2, dp(42));
+                pp.rightMargin = dp(8);
+                toolbar.addView(playAll, pp);
+                if ("dl-play-series".equals(focusedTag)) playAll.requestFocus();
+            }
+            Button multiBtn = smallButton("多选删除");
+            multiBtn.setTag("dl-multi-enter");
+            multiBtn.setOnClickListener(v -> {
+                downloadMultiSelect = true;
+                selectedDownloadIds.clear();
+                downloadsLayoutSignature = "";
+                renderDownloads(rows, batchSnap, historyBySeries);
+            });
+            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-2, dp(42));
+            mp.rightMargin = dp(8);
+            toolbar.addView(multiBtn, mp);
+            if ("dl-multi-enter".equals(focusedTag)) multiBtn.requestFocus();
+
+            Button delSeries = smallButton("删整部剧");
+            delSeries.setTag("dl-del-series");
+            delSeries.setOnClickListener(v -> confirmDeleteSeries(activeGroup));
+            toolbar.addView(delSeries, new LinearLayout.LayoutParams(-2, dp(42)));
+            if ("dl-del-series".equals(focusedTag)) delSeries.requestFocus();
+        } else {
+            boolean allSelected = !validIds.isEmpty() && selectedDownloadIds.size() == validIds.size();
+            Button toggleAll = smallButton(allSelected ? "取消全选" : "全选本剧");
+            toggleAll.setTag("dl-select-all");
+            toggleAll.setOnClickListener(v -> {
+                if (selectedDownloadIds.size() == validIds.size()) selectedDownloadIds.clear();
+                else selectedDownloadIds.addAll(validIds);
+                downloadsLayoutSignature = "";
+                renderDownloads(rows, batchSnap, historyBySeries);
+            });
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-2, dp(42));
+            ap.rightMargin = dp(8);
+            toolbar.addView(toggleAll, ap);
+            if ("dl-select-all".equals(focusedTag)) toggleAll.requestFocus();
+
+            Button deleteSelected = smallButton("删除已选 (" + selectedDownloadIds.size() + ")");
+            deleteSelected.setTag("dl-delete-selected");
+            deleteSelected.setEnabled(!selectedDownloadIds.isEmpty());
+            deleteSelectedRef[0] = deleteSelected;
+            deleteSelected.setOnClickListener(v -> {
+                if (selectedDownloadIds.isEmpty()) return;
+                List<Long> chosen = new ArrayList<>(selectedDownloadIds);
+                new AlertDialog.Builder(this)
+                    .setTitle("删除已选分集？")
+                    .setMessage("将删除《" + activeGroup.title + "》中选中的 " + chosen.size() + " 集下载文件与记录。收藏和观看历史会保留。")
+                    .setNegativeButton("保留", null)
+                    .setPositiveButton("确认删除", (d, w) -> deleteDownloadsBatch(chosen, "已选分集"))
+                    .show();
+            });
+            LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(-2, dp(42));
+            dpLp.rightMargin = dp(8);
+            toolbar.addView(deleteSelected, dpLp);
+            if ("dl-delete-selected".equals(focusedTag)) deleteSelected.requestFocus();
+
+            Button exitMulti = smallButton("退出多选");
+            exitMulti.setTag("dl-multi-exit");
+            exitMulti.setOnClickListener(v -> {
+                downloadMultiSelect = false;
+                selectedDownloadIds.clear();
+                downloadsLayoutSignature = "";
+                renderDownloads(rows, batchSnap, historyBySeries);
+            });
+            toolbar.addView(exitMulti, new LinearLayout.LayoutParams(-2, dp(42)));
+            if ("dl-multi-exit".equals(focusedTag)) exitMulti.requestFocus();
+        }
+        idx++;
+
+        if (showBatch) {
+            renderBatchCard(batchSnap, canReuse, idx, focusedTag);
+            idx++;
+        }
+
+        for (int i = 0; i < activeGroup.episodes.size(); i++) {
+            final JSONObject row = activeGroup.episodes.get(i);
+            final long rowId = row.optLong("id", -1L);
+            Button button = canReuse && (idx + i) < pagePanel.getChildCount() && pagePanel.getChildAt(idx + i) instanceof Button
+                ? (Button) pagePanel.getChildAt(idx + i)
+                : TvUi.button(this, "");
+            String tag = "ep:" + rowId;
+            button.setTag(tag);
+            button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            button.setTextSize(15);
+            button.setAllCaps(false);
+            final int epIndex = TvDownloadGroups.episodeIndex(row);
+            long downloaded = row.optLong("downloadedBytes"), total = row.optLong("totalBytes");
+            final String progress = total > 0 ? " · " + bytes(downloaded) + " / " + bytes(total) : downloaded > 0 ? " · " + bytes(downloaded) : "";
+            final String statusLabel = row.optString("statusLabel", row.optString("status"));
+            boolean selected = downloadMultiSelect && selectedDownloadIds.contains(rowId);
+            String prefix = downloadMultiSelect ? (selected ? "[✓] " : "[ ] ") : "";
+            button.setSelected(selected);
+            button.setText(prefix + "第 " + epIndex + " 集 · " + statusLabel + progress);
+            button.setContentDescription(button.getText());
+            button.setOnClickListener(view -> {
+                if (downloadMultiSelect) {
+                    boolean nowSelected;
+                    if (selectedDownloadIds.contains(rowId)) {
+                        selectedDownloadIds.remove(rowId);
+                        nowSelected = false;
+                    } else {
+                        selectedDownloadIds.add(rowId);
+                        nowSelected = true;
+                    }
+                    button.setSelected(nowSelected);
+                    button.setText((nowSelected ? "[✓] " : "[ ] ") + "第 " + epIndex + " 集 · " + statusLabel + progress);
+                    if (deleteSelectedRef[0] != null) {
+                        deleteSelectedRef[0].setText("删除已选 (" + selectedDownloadIds.size() + ")");
+                        deleteSelectedRef[0].setEnabled(!selectedDownloadIds.isEmpty());
+                    }
+                } else {
+                    showDownloadActions(row, activeGroup);
                 }
             });
-            if (!sameRows) {
-                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2);
-                bp.bottomMargin = dp(10);
-                pagePanel.addView(batchCard, bp);
-                if ("batch-card".equals(focusedId)) batchCard.requestFocus();
-            }
-        }
-        for (int i = 0; i < rows.length(); i++) {
-            JSONObject row = rows.optJSONObject(i); if (row == null) continue;
-            Button button = sameRows ? (Button) pagePanel.getChildAt(rowStartIndex + i) : TvUi.button(this, "");
-            button.setTag(Long.toString(row.optLong("id")));
-            button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); button.setTextSize(15); button.setAllCaps(false);
-            JSONObject series = row.optJSONObject("series");
-            String title = series == null ? row.optString("title", "短剧") : series.optString("title", "短剧");
-            JSONObject episode = row.optJSONObject("episode"); int index = episode == null ? row.optInt("index", 1) : episode.optInt("index", 1);
-            long downloaded = row.optLong("downloadedBytes"), total = row.optLong("totalBytes");
-            String progress = total > 0 ? " · " + bytes(downloaded) + " / " + bytes(total) : downloaded > 0 ? " · " + bytes(downloaded) : "";
-            button.setText(title + " · 第 " + index + " 集\n" + row.optString("statusLabel", row.optString("status")) + progress);
-            button.setContentDescription(button.getText() + "，确认键打开操作");
-            button.setOnClickListener(view -> showDownloadActions(row));
-            if (!sameRows) {
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dp(8);
+            if (!canReuse) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                params.bottomMargin = dp(8);
                 pagePanel.addView(button, params);
-                if (focusedId.equals(String.valueOf(button.getTag()))) button.requestFocus();
+                if (focusedTag.equals(tag)) button.requestFocus();
             }
         }
-        if (!sameRows) pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
+        if (!canReuse) pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
     }
-    private void showDownloadActions(JSONObject row) {
+    private void renderBatchCard(JSONObject batchSnap, boolean canReuse, int childIndex, String focusedTag) {
+        boolean running = batchSnap.optBoolean("running");
+        String bTitle = batchSnap.optString("title", "短剧");
+        int done = batchSnap.optInt("done"), total = batchSnap.optInt("total"), succ = batchSnap.optInt("succeeded");
+        JSONArray fails = batchSnap.optJSONArray("failed");
+        int failCount = fails == null ? 0 : fails.length();
+        String summary = (running ? "后台批量下载中：" : batchSnap.optBoolean("stopped") ? "批量下载已停止：" : "批量下载完成：")
+            + bTitle + "（" + done + "/" + total + "，成功 " + succ + (failCount > 0 ? "，失败 " + failCount : "") + "）";
+        Button batchCard = canReuse && childIndex < pagePanel.getChildCount() && pagePanel.getChildAt(childIndex) instanceof Button
+            ? (Button) pagePanel.getChildAt(childIndex)
+            : TvUi.button(this, "");
+        batchCard.setTag("batch-card");
+        batchCard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        batchCard.setTextSize(15);
+        batchCard.setText(summary + (running ? "\n按确认键停止后台批量下载" : ""));
+        batchCard.setSelected(running);
+        batchCard.setOnClickListener(v -> {
+            if (running) {
+                new AlertDialog.Builder(this).setTitle("停止后台批量下载？")
+                    .setMessage("已入队的集数会保留，未解析的集数将不再加入。")
+                    .setNegativeButton("继续下载", null)
+                    .setPositiveButton("停止", (d, w) -> {
+                        BatchDownloadQueue.shared(this).cancel();
+                        loadDownloads(false);
+                    }).show();
+            }
+        });
+        if (!canReuse) {
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2);
+            bp.bottomMargin = dp(10);
+            pagePanel.addView(batchCard, bp);
+            if ("batch-card".equals(focusedTag)) batchCard.requestFocus();
+        }
+    }
+    private void confirmDeleteSeries(TvDownloadGroups.SeriesGroup group) {
+        new AlertDialog.Builder(this)
+            .setTitle("删除整部剧的下载？")
+            .setMessage("将取消相关任务，并删除《" + group.title + "》共 " + group.totalCount + " 集本机视频，预计释放 " + bytes(group.totalBytes) + "。收藏和观看历史会保留。")
+            .setNegativeButton("保留", null)
+            .setPositiveButton("确认删除", (confirm, which) -> deleteDownloadsBatch(TvDownloadGroups.idsOf(group.episodes), "《" + group.title + "》"))
+            .show();
+    }
+    private void showSeriesDownloadActions(TvDownloadGroups.SeriesGroup group, JSONObject history) {
+        List<String> labels = new ArrayList<>();
+        final JSONObject resumeEp = group.playableCount > 0 ? TvDownloadGroups.pickResumeEpisode(group, history) : null;
+        final int playOptionIndex;
+        if (resumeEp != null) {
+            playOptionIndex = labels.size();
+            labels.add("离线连播本剧（从第 " + TvDownloadGroups.episodeIndex(resumeEp) + " 集）");
+        } else {
+            playOptionIndex = -1;
+        }
+        final int browseOptionIndex = labels.size();
+        labels.add("查看本剧分集（单集播放 / 多选删除）");
+        final int deleteOptionIndex = labels.size();
+        labels.add("删除整部剧（共 " + group.totalCount + " 集 · " + bytes(group.totalBytes) + "）");
+        new AlertDialog.Builder(this)
+            .setTitle(group.title)
+            .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                if (which == playOptionIndex && resumeEp != null) {
+                    TvDownloads.play(this, resumeEp);
+                } else if (which == browseOptionIndex) {
+                    downloadSeriesKey = group.key;
+                    downloadMultiSelect = false;
+                    selectedDownloadIds.clear();
+                    downloadsLayoutSignature = "";
+                    loadDownloads(false);
+                } else if (which == deleteOptionIndex) {
+                    confirmDeleteSeries(group);
+                }
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+    private void showDownloadActions(JSONObject row, TvDownloadGroups.SeriesGroup group) {
         boolean playable = row.optBoolean("playable");
-        new AlertDialog.Builder(this).setTitle(row.optString("title", "下载操作"))
-            .setItems(playable ? new String[] { "离线播放", "删除下载" } : new String[] { "取消并删除下载" }, (dialog, which) -> {
-                if (playable && which == 0) TvDownloads.play(this, row);
-                else new AlertDialog.Builder(this).setTitle("删除这个下载？")
-                    .setMessage("将取消任务，并删除本机视频文件和下载记录。收藏和观看历史会保留。")
-                    .setNegativeButton("保留", null).setPositiveButton("确认删除", (confirm, id) -> deleteDownload(row.optLong("id", -1))).show();
+        long rowId = row.optLong("id", -1L);
+        int epIndex = TvDownloadGroups.episodeIndex(row);
+        List<Long> idsUpTo = TvDownloadGroups.idsUpTo(group, rowId);
+        List<String> labels = new ArrayList<>();
+        final int playIdx = playable ? labels.size() : -1;
+        if (playable) labels.add("离线播放本集");
+        final int delOneIdx = labels.size();
+        labels.add(playable ? "删除本集" : "取消并删除本集");
+        final int delUpToIdx = idsUpTo.size() > 1 ? labels.size() : -1;
+        if (delUpToIdx >= 0) labels.add("删除本集及之前（共 " + idsUpTo.size() + " 集）");
+        new AlertDialog.Builder(this).setTitle(group.title + " · 第 " + epIndex + " 集")
+            .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                if (which == playIdx) {
+                    TvDownloads.play(this, row);
+                } else if (which == delOneIdx) {
+                    new AlertDialog.Builder(this).setTitle("删除这个下载？")
+                        .setMessage("将取消任务，并删除本机视频文件和下载记录。收藏和观看历史会保留。")
+                        .setNegativeButton("保留", null)
+                        .setPositiveButton("确认删除", (confirm, id) -> deleteDownload(rowId))
+                        .show();
+                } else if (which == delUpToIdx) {
+                    new AlertDialog.Builder(this).setTitle("删除本集及之前？")
+                        .setMessage("将删除《" + group.title + "》第 " + epIndex + " 集及之前共 " + idsUpTo.size() + " 集下载。收藏和观看历史会保留。")
+                        .setNegativeButton("保留", null)
+                        .setPositiveButton("确认删除", (confirm, id) -> deleteDownloadsBatch(idsUpTo, "《" + group.title + "》前 " + idsUpTo.size() + " 集"))
+                        .show();
+                }
             }).setNegativeButton("关闭", null).show();
     }
     private void deleteDownload(long id) {
@@ -925,10 +1293,40 @@ public class TvNativeActivity extends Activity {
         submit(ticket, () -> {
             try {
                 TvDownloads.delete(this, id);
-                runOnUiThread(() -> { if (alive(ticket)) { loading = false; loadDownloads(true); } });
+                runOnUiThread(() -> { if (alive(ticket)) { loading = false; downloadsLayoutSignature = ""; loadDownloads(true); } });
             } catch (Exception error) {
                 runOnUiThread(() -> { if (alive(ticket)) { loading = false; downloadError = true; state(TvUi.message(error), false, () -> deleteDownload(id)); } });
             }
+        });
+    }
+    private void deleteDownloadsBatch(List<Long> ids, String label) {
+        if (ids == null || ids.isEmpty()) return;
+        if (loading) invalidateLoad();
+        downloadError = false;
+        final int ticket = ++generation;
+        loading = true;
+        state("正在删除 " + label + "（0/" + ids.size() + "）…", true, null);
+        submit(ticket, () -> {
+            TvDownloads.BatchDeleteResult result = TvDownloads.deleteBatch(this, ids,
+                (done, total, id) -> runOnUiThread(() -> {
+                    if (alive(ticket)) state("正在删除 " + label + "（" + done + "/" + total + "）…", true, null);
+                }));
+            runOnUiThread(() -> {
+                if (!alive(ticket)) return;
+                downloadMultiSelect = false;
+                selectedDownloadIds.clear();
+                downloadsLayoutSignature = "";
+                loading = false;
+                if (result.errors.isEmpty()) {
+                    Toast.makeText(this, "已删除 " + result.deleted + " 集", Toast.LENGTH_SHORT).show();
+                    loadDownloads(true);
+                } else {
+                    downloadError = true;
+                    String summary = "已删除 " + result.deleted + "/" + result.requested + " 集，" + result.errors.size() + " 项未完成：" + result.errors.get(0);
+                    state(summary, false, () -> loadDownloads(true));
+                    Toast.makeText(this, summary, Toast.LENGTH_LONG).show();
+                }
+            });
         });
     }
     private void openSeries(JSONObject row) {
@@ -958,6 +1356,16 @@ public class TvNativeActivity extends Activity {
             });
             Button decoder = settingRow("解码方式", decoderLabel(options.optString("decoder", "auto")));
             decoder.setOnClickListener(view -> chooseDecoder(decoder));
+            boolean defaultPrewarm = PlaybackFallbackPolicy.defaultPrewarmEnabled(BuildConfig.NATIVE_UI, android.os.Build.VERSION.SDK_INT);
+            boolean prewarmOn = options.optBoolean("prewarm", defaultPrewarm);
+            Button prewarm = settingRow("下集后台预热", prewarmOn ? "开启" : "关闭（推荐老电视）");
+            prewarm.setOnClickListener(view -> {
+                try {
+                    boolean next = !PlayerOptions.read(this).optBoolean("prewarm", defaultPrewarm);
+                    saveOption("prewarm", next, prewarm, next ? "开启" : "关闭（推荐老电视）");
+                } catch (Exception error) { state(TvUi.message(error), false, null); }
+            });
+            note("老款电视若出现连播黑屏有声，建议关闭下集后台预热或将解码方式设为「自动」/「Media3 兼容解码」。");
             Button orient = settingRow("播放画面方向", orientationLabel(options.optBoolean("tvPortrait", false)));
             orient.setOnClickListener(view -> chooseOrientation(orient));
             section("扩展功能（默认关闭，开启后在顶栏显示入口）");
@@ -1263,6 +1671,7 @@ public class TvNativeActivity extends Activity {
         out.putString("mode", mode); out.putString("category", category); out.putString("libraryView", libraryView);
         out.putString("rankBoard", rankBoard); out.putString("radarTab", radarTab);
         out.putString("catalogSort", catalogSort); out.putString("catalogTheme", catalogTheme);
+        out.putString("downloadSeriesKey", downloadSeriesKey);
         super.onSaveInstanceState(out);
     }
     @Override public void onTrimMemory(int level) {
@@ -1293,6 +1702,24 @@ public class TvNativeActivity extends Activity {
         if (updates != null) updates.pause(); AccountSync.get().flush(); super.onPause();
     }
     @Override public void onBackPressed() {
+        if (mode.equals("downloads")) {
+            if (downloadMultiSelect) {
+                downloadMultiSelect = false;
+                selectedDownloadIds.clear();
+                downloadsLayoutSignature = "";
+                loadDownloads(false);
+                return;
+            }
+            if (!downloadSeriesKey.isEmpty()) {
+                lastFocusedSeriesKey = downloadSeriesKey;
+                downloadSeriesKey = "";
+                downloadMultiSelect = false;
+                selectedDownloadIds.clear();
+                downloadsLayoutSignature = "";
+                loadDownloads(false);
+                return;
+            }
+        }
         if (!mode.equals("catalog")) { select("catalog", category); focusNav("catalog"); return; }
         if (grid.hasFocus() || more.hasFocus()) { focusNav("catalog"); return; }
         super.onBackPressed();

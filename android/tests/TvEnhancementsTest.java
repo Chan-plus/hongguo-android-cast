@@ -1,0 +1,142 @@
+package io.github.jackotom.hongguo.android;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Unit tests for PlaybackFallbackPolicy and TvDownloadGroups (JDK 11+ compatible). */
+public final class TvEnhancementsTest {
+    private static int checks;
+
+    private static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    private static void checkEq(Object expected, Object actual, String message) {
+        checks++;
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(message + " (expected=" + expected + ", actual=" + actual + ")");
+        }
+    }
+
+    private static JSONObject row(long id, String seriesId, String title, String vid,
+                                  int epIndex, String status, long downloaded, long total) throws Exception {
+        JSONObject obj = new JSONObject()
+            .put("id", id)
+            .put("title", title)
+            .put("index", epIndex)
+            .put("status", status)
+            .put("playable", "success".equals(status))
+            .put("downloadedBytes", downloaded)
+            .put("totalBytes", total);
+        if (seriesId != null) {
+            obj.put("series", new JSONObject().put("seriesId", seriesId).put("title", title));
+        }
+        if (vid != null) {
+            obj.put("episode", new JSONObject().put("vid", vid).put("index", epIndex));
+        }
+        return obj;
+    }
+
+    private static void testPlaybackFallbackPolicy() {
+        // Default prewarm policy
+        check(!PlaybackFallbackPolicy.defaultPrewarmEnabled(true, 28), "native TV Android 9 defaults prewarm off");
+        check(!PlaybackFallbackPolicy.defaultPrewarmEnabled(true, 23), "native TV Android 6 defaults prewarm off");
+        check(!PlaybackFallbackPolicy.defaultPrewarmEnabled(true, 21), "native TV Android 5 defaults prewarm off");
+        check(PlaybackFallbackPolicy.defaultPrewarmEnabled(true, 29), "native TV Android 10+ keeps prewarm on");
+        check(PlaybackFallbackPolicy.defaultPrewarmEnabled(false, 26), "phone/WebView keeps prewarm on");
+
+        // Fallback ladder
+        checkEq("media3", PlaybackFallbackPolicy.nextFallbackMode("auto", true, true, false, false), "auto prefers media3 first");
+        checkEq("sw", PlaybackFallbackPolicy.nextFallbackMode("auto", true, true, true, false), "auto cascades from media3 to vlc");
+        checkEq(null, PlaybackFallbackPolicy.nextFallbackMode("auto", true, true, true, true), "auto stops after both tried");
+        checkEq("sw", PlaybackFallbackPolicy.nextFallbackMode("auto", false, true, false, false), "auto uses vlc when media3 absent");
+        checkEq(null, PlaybackFallbackPolicy.nextFallbackMode("auto", false, false, false, false), "auto returns null if none available");
+        checkEq(null, PlaybackFallbackPolicy.nextFallbackMode("hw", true, true, false, false), "hw never falls back");
+        checkEq("media3", PlaybackFallbackPolicy.nextFallbackMode("media3", true, true, false, false), "media3 starts with media3");
+        checkEq("sw", PlaybackFallbackPolicy.nextFallbackMode("media3", true, true, true, false), "media3 cascades to vlc");
+        checkEq("sw", PlaybackFallbackPolicy.nextFallbackMode("sw", true, true, false, false), "sw uses vlc");
+        checkEq(null, PlaybackFallbackPolicy.nextFallbackMode("sw", true, true, false, true), "sw stops after vlc tried");
+
+        // Black-screen detection
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, true, false, false, false, true, false, false, 720, 1280, 10_000L, false), "rendered frame is never black screen");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, true, false, false, true, false, false, 720, 1280, 10_000L, false), "buffering is never black screen");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, true, true, false, false, 720, 1280, 10_000L, false), "paused is never black screen");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, false, false, false, 720, 1280, 10_000L, false), "background is never black screen");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(false, false, false, false, false, true, false, false, 720, 1280, 10_000L, false), "unprepared is never black screen");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, true, false, 720, 1280, 10_000L, false), "softActive skips VideoView watchdog");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, true, 720, 1280, 10_000L, false), "audioOnly skips VideoView watchdog");
+
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, false, 0, 0, 2499L, false), "zero-dim before 2500ms not timed out");
+        check(PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, false, 0, 0, 2500L, false), "zero-dim at 2500ms triggers fallback");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, false, 720, 1280, 2999L, true), "prewarm before 3000ms not timed out");
+        check(PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, false, 720, 1280, 3000L, true), "prewarm at 3000ms triggers fallback");
+        check(!PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, false, 720, 1280, 4499L, false), "normal before 4500ms not timed out");
+        check(PlaybackFallbackPolicy.isVideoViewBlackScreen(true, false, false, false, false, true, false, false, 720, 1280, 4500L, false), "normal at 4500ms triggers fallback");
+    }
+
+    private static void testTvDownloadGroups() throws Exception {
+        JSONArray rows = new JSONArray()
+            .put(row(101, "100001", "剧A", "vid_a10", 10, "success", 1000, 1000))
+            .put(row(201, "200002", "剧B", "vid_b2", 2, "running", 300, 1200))
+            .put(row(102, "100001", "剧A", "vid_a2", 2, "success", 800, 800))
+            .put(row(301, null, "旧记录无ID", null, 1, "failed", 100, -1))
+            .put(row(103, "100001", "剧A", "vid_a1", 1, "success", 700, 700))
+            .put(row(202, "200002", "剧B", "vid_b1", 1, "deleting", 0, 500));
+
+        List<TvDownloadGroups.SeriesGroup> groups = TvDownloadGroups.group(rows);
+        checkEq(3, groups.size(), "grouped into 3 series");
+        // Recency order preserved (剧A first seen, then 剧B, then 旧记录无ID)
+        checkEq("100001", groups.get(0).key, "first group key preserves recency");
+        checkEq("200002", groups.get(1).key, "second group key preserves recency");
+        checkEq("__title__:旧记录无ID", groups.get(2).key, "missing seriesId falls back to title key");
+
+        // Group A counts and numeric episode sorting (1, 2, 10)
+        TvDownloadGroups.SeriesGroup groupA = groups.get(0);
+        checkEq(3, groupA.totalCount, "groupA totalCount");
+        checkEq(3, groupA.playableCount, "groupA playableCount");
+        checkEq(0, groupA.activeCount, "groupA activeCount");
+        checkEq(0, groupA.failedCount, "groupA failedCount");
+        checkEq(2500L, groupA.totalBytes, "groupA totalBytes");
+        checkEq(1, groupA.minIndex, "groupA minIndex");
+        checkEq(10, groupA.maxIndex, "groupA maxIndex");
+        checkEq(1, TvDownloadGroups.episodeIndex(groupA.episodes.get(0)), "numeric sort ep 1 first");
+        checkEq(2, TvDownloadGroups.episodeIndex(groupA.episodes.get(1)), "numeric sort ep 2 second");
+        checkEq(10, TvDownloadGroups.episodeIndex(groupA.episodes.get(2)), "numeric sort ep 10 third");
+
+        // Group B counts
+        TvDownloadGroups.SeriesGroup groupB = groups.get(1);
+        checkEq(2, groupB.totalCount, "groupB totalCount");
+        checkEq(0, groupB.playableCount, "groupB playableCount");
+        checkEq(1, groupB.activeCount, "groupB activeCount");
+        checkEq(1, groupB.failedCount, "groupB failedCount");
+        checkEq(1700L, groupB.totalBytes, "groupB totalBytes uses totalBytes when known");
+
+        // pickResumeEpisode
+        checkEq(103L, TvDownloadGroups.pickResumeEpisode(groupA, null).getLong("id"), "no history picks first playable");
+        JSONObject histExact = new JSONObject().put("vid", "vid_a10").put("index", 10);
+        checkEq(101L, TvDownloadGroups.pickResumeEpisode(groupA, histExact).getLong("id"), "exact vid match");
+        JSONObject histIndex = new JSONObject().put("vid", "missing_vid").put("index", 2);
+        checkEq(102L, TvDownloadGroups.pickResumeEpisode(groupA, histIndex).getLong("id"), "index >= history match");
+        JSONObject histBeyond = new JSONObject().put("vid", "missing_vid").put("index", 99);
+        checkEq(103L, TvDownloadGroups.pickResumeEpisode(groupA, histBeyond).getLong("id"), "history beyond max falls back to first playable");
+        checkEq(null, TvDownloadGroups.pickResumeEpisode(groupB, null), "unplayable group returns null resume episode");
+
+        // idsUpTo
+        checkEq(Arrays.asList(103L, 102L), TvDownloadGroups.idsUpTo(groupA, 102L), "idsUpTo ep 2 returns [ep1, ep2]");
+        checkEq(Collections.emptyList(), TvDownloadGroups.idsUpTo(groupA, 999L), "idsUpTo missing id returns empty");
+
+        // failedOrStaleIds & allIds
+        checkEq(Arrays.asList(301L, 202L), TvDownloadGroups.failedOrStaleIds(rows), "failedOrStaleIds returns failed and deleting rows");
+        checkEq(Arrays.asList(101L, 201L, 102L, 301L, 103L, 202L), TvDownloadGroups.allIds(rows), "allIds returns all positive IDs");
+    }
+
+    public static void main(String[] args) throws Exception {
+        testPlaybackFallbackPolicy();
+        testTvDownloadGroups();
+        System.out.println("PASS TvEnhancementsTest checks=" + checks + " networkRequests=0 deviceOperations=0");
+    }
+}
