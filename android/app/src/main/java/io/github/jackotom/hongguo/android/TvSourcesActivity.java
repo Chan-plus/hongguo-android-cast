@@ -94,7 +94,7 @@ public class TvSourcesActivity extends Activity {
         backBtn.setOnClickListener(v -> onBackPressed());
         header.addView(backBtn, lpWrap(0));
 
-        headingView = TvUi.heading(this, "茂名 · 影视来源", 20);
+        headingView = TvUi.heading(this, "菜喵 · 影视来源", 20);
         headingView.setSingleLine();
         headingView.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(headingView, lpWrap(10));

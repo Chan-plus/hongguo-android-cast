@@ -997,7 +997,7 @@ final class TvCastReceiver {
     }
 
     static String buildFriendlyName() {
-        String prefix = BuildConfig.NATIVE_UI ? "茂名红果 TV" : "红果 TV";
+        String prefix = BuildConfig.NATIVE_UI ? "菜喵红果 TV" : "红果 TV";
         String model = Build.MODEL == null ? "" : Build.MODEL.replaceAll("[\\p{Cc}<>&\"']", "").trim();
         if (model.isEmpty() || model.length() > 24) return prefix;
         return prefix + " (" + model + ")";
