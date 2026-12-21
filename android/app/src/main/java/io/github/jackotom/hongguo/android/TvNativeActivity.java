@@ -102,8 +102,11 @@ public class TvNativeActivity extends Activity {
         header = TvUi.row(this);
         header.setBackgroundColor(TvUi.BAR);
         header.setPadding(dp(edge), dp(narrow ? 12 : 18), dp(edge), dp(12));
-        TextView brand = TvUi.heading(this, "红果", narrow ? 19 : 23);
-        header.addView(brand, new LinearLayout.LayoutParams(dp(narrow ? 50 : 72), -2));
+        TextView brand = TvUi.heading(this, "茂名红果", narrow ? 17 : 21);
+        brand.setSingleLine(true);
+        LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(-2, -2);
+        brandParams.rightMargin = dp(narrow ? 6 : 10);
+        header.addView(brand, brandParams);
         navContainer = TvUi.row(this);
         header.addView(navContainer, new LinearLayout.LayoutParams(0, -2, 1f));
         rebuildNavigation();
@@ -286,7 +289,7 @@ public class TvNativeActivity extends Activity {
                 addSecondary(button);
             }
         } else {
-            TextView heading = TvUi.heading(this, mode.equals("settings") ? "设置" : "下载", 22);
+            TextView heading = TvUi.heading(this, mode.equals("settings") ? "茂名 · 设置" : "茂名 · 下载", 22);
             heading.setGravity(Gravity.CENTER_VERTICAL);
             addSecondary(heading);
         }
@@ -863,7 +866,7 @@ public class TvNativeActivity extends Activity {
                         selectedDownloadIds.clear();
                         downloadsLayoutSignature = "";
                         pageSummary.setText("0 集");
-                        empty("还没有下载", "打开短剧详情，选择单集下载或后台批量下载。本页展示原生版的本机下载。", "去发现短剧", () -> select("catalog", category));
+                        empty("还没有下载", "打开短剧详情，选择单集下载或后台批量下载。本页展示茂名红果的本机下载。", "去发现短剧", () -> select("catalog", category));
                         return;
                     }
                     emptyPanel.setVisibility(View.GONE); grid.setVisibility(View.GONE); pageScroll.setVisibility(View.VISIBLE);
@@ -1407,14 +1410,14 @@ public class TvNativeActivity extends Activity {
             boolean dmrRun = dmrSt.optBoolean("running", false);
             String dmrLabel = !dmrOn ? "已关闭"
                 : dmrRun ? ("运行中 · " + dmrSt.optString("ip", "")) : "已开启（等待局域网）";
-            note("内置 DLNA / 红果直投接收端（" + dmrSt.optString("deviceName", "红果原生 TV")
+            note("内置 DLNA / 红果直投接收端（" + dmrSt.optString("deviceName", "茂名红果 TV")
                 + "）：支持红果手机免中转原生直投（整剧连播+弹幕）及哔哩哔哩/夸克等第三方 DLNA 投屏。");
             Button dmrToggle = settingRow("DLNA / 红果直投接收服务", dmrLabel);
             dmrToggle.setOnClickListener(view -> {
                 JSONObject nextSt = TvCastReceiver.setEnabled(this, !TvCastReceiver.isEnabled(this));
                 boolean nowOn = nextSt.optBoolean("enabled", false);
                 showSettings();
-                state(nowOn ? ("已开启投屏接收服务：" + nextSt.optString("deviceName", "红果原生 TV")) : "已关闭内置投屏接收服务", false, null);
+                state(nowOn ? ("已开启投屏接收服务：" + nextSt.optString("deviceName", "茂名红果 TV")) : "已关闭内置投屏接收服务", false, null);
             });
             note("手机扫码可推送红果分享链接直开剧集、TVBox/IPTV 订阅、EPG、搜词或一键备份；WebDAV 支持自动双向增量同步。");
             Button lanCompanion = settingRow("局域网扫码伴侣", "开启扫码推送");
@@ -1439,7 +1442,7 @@ public class TvNativeActivity extends Activity {
             automaticChecks.setOnClickListener(view -> saveAutomaticChecks(!updates.automaticChecksEnabled()));
             automaticChecks.setEnabled(!automaticChecksSaving);
             lastChecked = note("");
-            note("红果原生版 " + BuildConfig.VERSION_NAME + " · 独立安装，数据保存在此应用内");
+            note("茂名红果 " + BuildConfig.VERSION_NAME + " · 独立安装，数据保存在此应用内");
             updateStatus = note("");
             checkUpdate = settingRow("检查新版本", "检查更新");
             checkUpdate.setOnClickListener(view -> { updates.manualCheck(); refreshUpdateStatus(); });

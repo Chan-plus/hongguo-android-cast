@@ -109,7 +109,7 @@ public class TvIptvActivity extends Activity {
         backBtn.setOnClickListener(v -> finish());
         header.addView(backBtn, lpWrap(0));
 
-        TextView title = TvUi.heading(this, "电视直播", 20);
+        TextView title = TvUi.heading(this, "茂名 · 电视直播", 20);
         header.addView(title, lpWrap(10));
 
         sourceBtn = smallBtn("切换源");
