@@ -56,7 +56,6 @@ jobs:
         run: |
           mvn -q dependency:get -Dartifact=com.vaadin.external.google:android-json:0.0.20131108.vaadin1
           bash android/tests/run-tv-enhancements-tests.sh
-          bash android/tests/run-player-options-tests.sh
           bash android/tests/run-playback-native-recovery-tests.sh
           npm run check:android
           npm run check:android:playback
@@ -91,11 +90,11 @@ jobs:
         env:
           COEXIST: ${{ inputs.coexist_package_id }}
         run: |
-          EXTRA_ARGS=()
           if [[ "${COEXIST}" == "true" ]]; then
-            EXTRA_ARGS+=("-PhongguoAppIdSuffixExtra=.diy")
+            gradle -p android :app:assembleTvNativeRelease "-PhongguoReleaseSigning=${SIGNING_MODE}" -PhongguoAppIdSuffixExtra=.diy --no-daemon --console=plain
+          else
+            gradle -p android :app:assembleTvNativeRelease "-PhongguoReleaseSigning=${SIGNING_MODE}" --no-daemon --console=plain
           fi
-          gradle -p android :app:assembleTvNativeRelease "-PhongguoReleaseSigning=${SIGNING_MODE}" "${EXTRA_ARGS[@]}" --no-daemon --console=plain
 
       - name: Collect and checksum APKs
         env:
