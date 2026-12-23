@@ -1,0 +1,266 @@
+name: Release 菜喵红果 TV (OTA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '版本号 X.Y.Z（留空则使用 build.gradle 默认值，例如 1.0.0、1.0.1）'
+        required: false
+        type: string
+        default: ''
+      version_code:
+        description: '递增数字版本码（留空则使用 build.gradle 默认值，每次发布必须严格大于上一版，例如 100、101）'
+        required: false
+        type: string
+        default: ''
+      release_notes:
+        description: 'TV 端更新弹窗展示的更新说明'
+        required: false
+        type: string
+        default: '优化电视端体验与稳定性修复。'
+      publish_ota:
+        description: '是否同步推送到 ota 分支（开启后用户 TV 端会收到更新提示）'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-caimiao-tv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate signing secrets and release version
+        env:
+          KEYSTORE_B64: ${{ secrets.HONGGUO_RELEASE_KEYSTORE_BASE64 }}
+          REL_STORE_PASSWORD: ${{ secrets.HONGGUO_RELEASE_STORE_PASSWORD }}
+          REL_KEY_ALIAS: ${{ secrets.HONGGUO_RELEASE_KEY_ALIAS }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          PUBLISH_OTA: ${{ inputs.publish_ota }}
+        run: |
+          if [[ -z "${KEYSTORE_B64}" || -z "${REL_STORE_PASSWORD}" || -z "${REL_KEY_ALIAS}" ]]; then
+            echo "::error::未配置固定发布签名 Secret！请在 GitHub 仓库 Settings -> Secrets and variables -> Actions 中添加 HONGGUO_RELEASE_KEYSTORE_BASE64、HONGGUO_RELEASE_STORE_PASSWORD、HONGGUO_RELEASE_KEY_ALIAS（以及可选 HONGGUO_RELEASE_KEY_PASSWORD）。禁止使用临时 debug 签名发布 OTA，否则用户电视端会因签名不匹配拒绝升级。"
+            exit 1
+          fi
+
+          if [[ -n "${INPUT_VERSION_NAME}" && -z "${INPUT_VERSION_CODE}" ]] || [[ -z "${INPUT_VERSION_NAME}" && -n "${INPUT_VERSION_CODE}" ]]; then
+            echo "::error::version_name 和 version_code 必须同时填写，或同时留空以使用 build.gradle 默认值。"
+            exit 1
+          fi
+
+          if [[ -n "${INPUT_VERSION_NAME}" ]]; then
+            VERSION_NAME="${INPUT_VERSION_NAME}"
+            VERSION_CODE="${INPUT_VERSION_CODE}"
+          else
+            read -r VERSION_NAME VERSION_CODE < <(node -e "
+              const fs = require('fs');
+              const s = fs.readFileSync('android/app/build.gradle', 'utf8');
+              const block = /tvNative\s*\{([\s\S]*?)\}/.exec(s)?.[1] || '';
+              const name = /versionName[\s\S]*?'([0-9]+\.[0-9]+\.[0-9]+)'/.exec(block)?.[1] || '';
+              const code = /versionCode[\s\S]*?\?\s*([0-9]+)/.exec(block)?.[1] || /versionCode\s+([0-9]+)/.exec(block)?.[1] || '';
+              console.log(name, code);
+            ")
+          fi
+
+          if [[ ! "${VERSION_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::版本号格式无效: '${VERSION_NAME}'，必须为 X.Y.Z（例如 1.0.0）"
+            exit 1
+          fi
+          if [[ ! "${VERSION_CODE}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::版本码格式无效: '${VERSION_CODE}'，必须为正整数（例如 100）"
+            exit 1
+          fi
+
+          if [[ -n "$(git ls-remote --tags origin "refs/tags/v${VERSION_NAME}")" ]]; then
+            echo "::error::标签 v${VERSION_NAME} 已存在于远程仓库，请使用新的版本号！"
+            exit 1
+          fi
+
+          if [[ "${PUBLISH_OTA}" == "true" ]] && git ls-remote --exit-code --heads origin ota >/dev/null 2>&1; then
+            git fetch --depth=1 origin ota:refs/remotes/origin/ota
+            if git show refs/remotes/origin/ota:android/update-tvnative.json >/tmp/prev-ota.json 2>/dev/null; then
+              PREV_CODE="$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/prev-ota.json','utf8')).versionCode || 0)")"
+              rm -f /tmp/prev-ota.json
+              if (( VERSION_CODE <= PREV_CODE )); then
+                echo "::error::新版本码 (${VERSION_CODE}) 必须严格大于线上 ota 分支当前版本码 (${PREV_CODE})！"
+                exit 1
+              fi
+              echo "OTA previous versionCode=${PREV_CODE}, publishing versionCode=${VERSION_CODE}"
+            fi
+          fi
+
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Resolved release target: v${VERSION_NAME} (code ${VERSION_CODE})"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358 cmake;3.22.1 platforms;android-35 build-tools;35.0.0'
+
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build Android UI and source-module assets
+        run: |
+          npm run build:android:ui
+          node scripts/build-android-source-modules.cjs
+
+      - name: Compile check all flavors
+        run: |
+          gradle -p android :app:compilePhoneDebugJavaWithJavac :app:compileTvDebugJavaWithJavac :app:compileTvNativeDebugJavaWithJavac --no-daemon --console=plain
+
+      - name: Run unit and static regression tests
+        run: |
+          mvn -q dependency:get -Dartifact=com.vaadin.external.google:android-json:0.0.20131108.vaadin1
+          bash android/tests/run-tv-enhancements-tests.sh
+          bash android/tests/run-update-policy-tests.sh
+          npm run check:android
+          npm run check:android:playback
+
+      - name: Decode fixed release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.HONGGUO_RELEASE_KEYSTORE_BASE64 }}
+          REL_STORE_PASSWORD: ${{ secrets.HONGGUO_RELEASE_STORE_PASSWORD }}
+          REL_KEY_ALIAS: ${{ secrets.HONGGUO_RELEASE_KEY_ALIAS }}
+          REL_KEY_PASSWORD: ${{ secrets.HONGGUO_RELEASE_KEY_PASSWORD }}
+        run: |
+          echo "${KEYSTORE_B64}" | base64 --decode > /tmp/release.keystore
+          echo "HONGGUO_RELEASE_KEYSTORE=/tmp/release.keystore" >> "$GITHUB_ENV"
+          echo "HONGGUO_RELEASE_STORE_PASSWORD=${REL_STORE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "HONGGUO_RELEASE_KEY_ALIAS=${REL_KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "HONGGUO_RELEASE_KEY_PASSWORD=${REL_KEY_PASSWORD:-$REL_STORE_PASSWORD}" >> "$GITHUB_ENV"
+
+      - name: Assemble signed tvNative release APKs
+        run: |
+          gradle -p android :app:assembleTvNativeRelease \
+            -PhongguoReleaseSigning=external \
+            "-PhongguoTvNativeVersionName=${VERSION_NAME}" \
+            "-PhongguoTvNativeVersionCode=${VERSION_CODE}" \
+            --no-daemon --console=plain
+
+      - name: Collect APKs and generate OTA manifest
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          OUT="dist/release"
+          APK_DIR="android/app/build/outputs/apk/tvNative/release"
+          mkdir -p "$OUT"
+          cp "${APK_DIR}/app-tvNative-armeabi-v7a-release.apk" "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release-armeabi-v7a.apk"
+          cp "${APK_DIR}/app-tvNative-arm64-v8a-release.apk" "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release-arm64-v8a.apk"
+          cp "${APK_DIR}/app-tvNative-universal-release.apk" "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release.apk"
+          (cd "$OUT" && sha256sum *.apk > SHA256SUMS.txt)
+
+          printf '%s\n' "${RELEASE_NOTES}" > /tmp/release-notes.txt
+          MANIFEST_OUT="$(node scripts/generate-caimiao-update.mjs \
+            --apk "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release.apk" \
+            --apk-arm64 "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release-arm64-v8a.apk" \
+            --apk-armeabi "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release-armeabi-v7a.apk" \
+            --notes-file /tmp/release-notes.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --output "${OUT}/update-tvnative.json")"
+          echo "$MANIFEST_OUT"
+          SIGNER_SHA256="$(echo "$MANIFEST_OUT" | sed -n 's/.*signer=\([0-9a-f]\{64\}\).*/\1/p')"
+          echo "SIGNER_SHA256=${SIGNER_SHA256}" >> "$GITHUB_ENV"
+          ls -lh "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caimiao-tv-release-v${{ env.VERSION_NAME }}
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          OUT="dist/release"
+          {
+            echo "## 菜喵红果 TV 定制版 v${VERSION_NAME} (code ${VERSION_CODE})"
+            echo ""
+            printf '%s\n' "${RELEASE_NOTES}"
+            echo ""
+            echo "### 安装包选择"
+            echo "- **小米电视（2020 年左右 / 32 位系统）**：\`CaimiaoHongguo-${VERSION_NAME}-tvNative-release-armeabi-v7a.apk\`"
+            echo "- **64 位 Android TV / 盒子**：\`CaimiaoHongguo-${VERSION_NAME}-tvNative-release-arm64-v8a.apk\`"
+            echo "- **不确定架构（通用版）**：\`CaimiaoHongguo-${VERSION_NAME}-tvNative-release.apk\`"
+            echo ""
+            echo "### 签名指纹（SHA-256）"
+            echo "\`${SIGNER_SHA256}\`"
+          } > /tmp/github-release-body.md
+
+          gh release create "v${VERSION_NAME}" \
+            --target "${GITHUB_SHA}" \
+            --title "菜喵红果 TV v${VERSION_NAME}" \
+            --notes-file /tmp/github-release-body.md \
+            "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release-armeabi-v7a.apk" \
+            "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release-arm64-v8a.apk" \
+            "${OUT}/CaimiaoHongguo-${VERSION_NAME}-tvNative-release.apk" \
+            "${OUT}/SHA256SUMS.txt"
+
+          rm -f /tmp/github-release-body.md
+
+      - name: Publish OTA manifest to ota branch
+        if: inputs.publish_ota
+        run: |
+          OTA_DIR="$(mktemp -d)"
+          trap 'rm -rf "$OTA_DIR"' EXIT
+          cd "$OTA_DIR"
+          git init -b ota
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p android
+          cp "${GITHUB_WORKSPACE}/dist/release/update-tvnative.json" android/update-tvnative.json
+          cat > README.md <<EOF
+          # 菜喵红果 TV OTA 更新清单分支
+
+          本分支仅存放 TV 客户端自动检查更新使用的清单文件（\`android/update-tvnative.json\`），由 GitHub Actions 发布流程自动维护，请勿手动提交源代码。
+
+          - 最新版本：\`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
+          - 清单地址：\`https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ota/android/update-tvnative.json\`
+          - 签名指纹：\`${SIGNER_SHA256}\`
+          EOF
+          git add android/update-tvnative.json README.md
+          git commit -m "chore(ota): publish tvNative v${VERSION_NAME} (code ${VERSION_CODE}) [skip ci]"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ota
+
+      - name: Write release summary
+        run: |
+          {
+            echo "### 菜喵红果 TV 发布成功 · v${VERSION_NAME} (code ${VERSION_CODE})"
+            echo ""
+            echo "- **GitHub Release**：https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION_NAME}"
+            echo "- **OTA 清单地址**：https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ota/android/update-tvnative.json"
+            echo "- **已推送 OTA**：\`${{ inputs.publish_ota }}\`"
+            echo "- **签名证书 SHA-256**：\`${SIGNER_SHA256}\`"
+            echo ""
+            echo "\`\`\`"
+            cat dist/release/SHA256SUMS.txt
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup sensitive temp files
+        if: always()
+        run: rm -f /tmp/release.keystore /tmp/release-notes.txt /tmp/github-release-body.md /tmp/prev-ota.json

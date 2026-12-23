@@ -56,6 +56,7 @@ jobs:
         run: |
           mvn -q dependency:get -Dartifact=com.vaadin.external.google:android-json:0.0.20131108.vaadin1
           bash android/tests/run-tv-enhancements-tests.sh
+          bash android/tests/run-update-policy-tests.sh
           npm run check:android
           npm run check:android:playback
 
@@ -99,7 +100,7 @@ jobs:
         env:
           COEXIST: ${{ inputs.coexist_package_id }}
         run: |
-          VERSION="$(awk '/tvNative \{/,/\}/ { if ($1 == "versionName") { gsub(/\047/, "", $2); print $2 } }' android/app/build.gradle | head -n 1)"
+          VERSION="$(node -e "const fs=require('fs');const s=fs.readFileSync('android/app/build.gradle','utf8');const m=/tvNative\s*\{[\s\S]*?versionName\s+[^\n]*'([0-9]+\.[0-9]+\.[0-9]+)'/.exec(s);console.log(m?m[1]:'dev')")"
           VERSION="${VERSION:-dev}"
           SUFFIX=""
           if [[ "${COEXIST}" == "true" ]]; then SUFFIX="-coexist"; fi
@@ -109,7 +110,15 @@ jobs:
           for abi in armeabi-v7a arm64-v8a universal; do
             SRC="${APK_DIR}/app-tvNative-${abi}-release.apk"
             if [[ -f "$SRC" ]]; then
-              cp "$SRC" "${OUT}/CaimiaoHongguo-${VERSION}${SUFFIX}-tvNative-release-${SIGNING_MODE}-${abi}.apk"
+              if [[ "${SIGNING_MODE}" == "external" && "${COEXIST}" != "true" ]]; then
+                if [[ "$abi" == "universal" ]]; then
+                  cp "$SRC" "${OUT}/CaimiaoHongguo-${VERSION}-tvNative-release.apk"
+                else
+                  cp "$SRC" "${OUT}/CaimiaoHongguo-${VERSION}-tvNative-release-${abi}.apk"
+                fi
+              else
+                cp "$SRC" "${OUT}/CaimiaoHongguo-${VERSION}${SUFFIX}-tvNative-release-${SIGNING_MODE}-${abi}.apk"
+              fi
             fi
           done
           (cd "$OUT" && sha256sum *.apk > SHA256SUMS.txt)
@@ -119,8 +128,15 @@ jobs:
             echo ""
             echo "- **小米电视（2020 年左右 / 32 位系统）优先安装**：\`*-armeabi-v7a.apk\`"
             echo "- **64 位 Android TV / 盒子安装**：\`*-arm64-v8a.apk\`"
-            echo "- **不确定架构时安装**：\`*-universal.apk\`"
-            echo "- **签名模式**：\`${SIGNING_MODE}\`${SUFFIX:+（已追加 \`.diy\` 包名后缀，可与官方版共存）}"
+            echo "- **不确定架构时安装**：\`CaimiaoHongguo-${VERSION}-tvNative-release.apk\` 或 \`*-universal.apk\`"
+            if [[ "${SIGNING_MODE}" == "external" ]]; then
+              echo "- **签名模式**：\`external\`（已使用固定正式签名，支持后续应用内 OTA 无缝覆盖升级）"
+            else
+              echo "- **签名模式**：\`compatible\`（⚠️ 未配置固定签名 Secret，本次为临时 debug 签名，仅适合测试安装，跨次构建无法通过 OTA 覆盖升级）"
+            fi
+            if [[ -n "${SUFFIX}" ]]; then
+              echo "- **共存包名**：已追加 \`.diy\` 包名后缀，可与正式版共存"
+            fi
             echo ""
             echo "\`\`\`"
             cat "${OUT}/SHA256SUMS.txt"

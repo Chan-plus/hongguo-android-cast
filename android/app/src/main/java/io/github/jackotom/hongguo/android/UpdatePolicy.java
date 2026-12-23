@@ -11,12 +11,18 @@ import java.util.Collections;
 /** Android's own release identity. Never consumes the desktop or reference project's feed. */
 final class UpdatePolicy {
     static final String REPOSITORY = "skydeadpeng/hongguo-android-cast";
+    static final String TV_NATIVE_REPOSITORY = "Chan-plus/hongguo-android-cast";
+    static final String TV_NATIVE_MANIFEST_BRANCH = "ota";
+    static final String TV_NATIVE_ASSET_PREFIX = "CaimiaoHongguo";
     static final long CHECK_INTERVAL = 24L * 60 * 60 * 1000;
     static final long MAX_APK_BYTES = 150L * 1024 * 1024;
     static final String[] PROXY_HOSTS={"gh-proxy.com","v4.gh-proxy.org","gh-proxy.org","ghfast.top"};
     private static final Set<String> ASSET_HOSTS = new HashSet<>(Arrays.asList("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com"));
     static String manifestUrl(String flavor) {
-        if (!flavor.equals("phone") && !flavor.equals("tv") && !flavor.equals("tvnative")) throw new IllegalArgumentException("更新渠道无效");
+        if ("tvnative".equals(flavor)) {
+            return "https://raw.githubusercontent.com/" + TV_NATIVE_REPOSITORY + "/" + TV_NATIVE_MANIFEST_BRANCH + "/android/update-tvnative.json";
+        }
+        if (!flavor.equals("phone") && !flavor.equals("tv")) throw new IllegalArgumentException("更新渠道无效");
         return "https://raw.githubusercontent.com/" + REPOSITORY + "/main/android/update-" + flavor + ".json";
     }
     static boolean automaticCheckDue(long now, long attempted) { return attempted <= 0 || attempted > now || now - attempted >= CHECK_INTERVAL; }
@@ -48,7 +54,7 @@ final class UpdatePolicy {
         URI uri;
         try { uri = URI.create(download); } catch (RuntimeException invalid) { throw new IllegalArgumentException("更新包地址无效"); }
         String prefix = expected.equals("tvnative")
-                ? "/" + REPOSITORY + "/releases/download/v" + name + "/HongguoNative-" + name + "-tvNative-release"
+                ? "/" + TV_NATIVE_REPOSITORY + "/releases/download/v" + name + "/" + TV_NATIVE_ASSET_PREFIX + "-" + name + "-tvNative-release"
                 : "/" + REPOSITORY + "/releases/download/v" + name + "/Hongguo-" + name + "-" + flavor + "-release";
         // 0.1.22+ publishes per-ABI APKs next to the universal/-compatible names.
         boolean assetPathOk = false;
@@ -113,15 +119,17 @@ final class UpdatePolicy {
     static List<DownloadSource> downloadSources(String canonical) {
         URI uri;
         try { uri=URI.create(canonical); } catch (RuntimeException invalid) { throw new IllegalArgumentException("更新包地址无效"); }
-        // The Native prefix pairs only with the tvNative flavor; phone/tv keep the legacy name.
-        // 0.1.22+ publishes per-ABI APKs (universalApk stays available), so the optional
-        // -arm64-v8a / -armeabi-v7a suffix is part of the canonical release asset name.
-        String pattern="/"+REPOSITORY+"/releases/download/v([0-9]+\\.[0-9]+\\.[0-9]+)/Hongguo(Native)?-\\1-(phone|tv|tvNative)-release(?:-compatible)?(?:-(arm64-v8a|armeabi-v7a))?\\.apk";
-        java.util.regex.Matcher matcher;
+        // Isolate custom tvNative (Chan-plus / CaimiaoHongguo) from upstream phone/tv (skydeadpeng / Hongguo).
+        String phoneOrTvPattern = "/" + REPOSITORY + "/releases/download/v([0-9]+\\.[0-9]+\\.[0-9]+)/Hongguo-\\1-(phone|tv)-release(?:-compatible)?(?:-(arm64-v8a|armeabi-v7a))?\\.apk";
+        String tvNativePattern = "/" + TV_NATIVE_REPOSITORY + "/releases/download/v([0-9]+\\.[0-9]+\\.[0-9]+)/" + TV_NATIVE_ASSET_PREFIX + "-\\1-tvNative-release(?:-compatible)?(?:-(arm64-v8a|armeabi-v7a))?\\.apk";
+        String path = uri.getRawPath();
+        boolean matched = path != null && (
+                java.util.regex.Pattern.compile(phoneOrTvPattern).matcher(path).matches()
+                || java.util.regex.Pattern.compile(tvNativePattern).matcher(path).matches()
+        );
         if (!"https".equals(uri.getScheme()) || !"github.com".equals(uri.getHost()) || uri.getPort()!=-1
             || uri.getRawUserInfo()!=null || uri.getRawQuery()!=null || uri.getRawFragment()!=null
-            || uri.getRawPath()==null || !(matcher=java.util.regex.Pattern.compile(pattern).matcher(uri.getRawPath())).matches()
-            || ("Native".equals(matcher.group(2)) != "tvNative".equals(matcher.group(3))))
+            || !matched)
             throw new IllegalArgumentException("更新包不是本应用的固定版本发行文件");
         List<DownloadSource> sources=new ArrayList<>();
         for (String host:PROXY_HOSTS) sources.add(new DownloadSource("https://"+host+"/"+canonical,host,host,canonical));

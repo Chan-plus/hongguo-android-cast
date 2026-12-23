@@ -5,8 +5,8 @@ public final class UpdatePolicyTest {
  static void yes(boolean x){checks++;if(!x)throw new AssertionError("check "+checks);}
  static void bad(Runnable r){checks++;try{r.run();throw new AssertionError("accepted "+checks);}catch(IllegalArgumentException expected){}}
  static String url(String flavor){return "https://github.com/skydeadpeng/hongguo-android-cast/releases/download/v0.12.11/Hongguo-0.12.11-"+flavor+"-release-compatible.apk";}
- static String nativeUrl(String name){return "https://github.com/skydeadpeng/hongguo-android-cast/releases/download/v"+name+"/HongguoNative-"+name+"-tvNative-release-compatible.apk";}
- static String nativeAbiUrl(String name,String abi){return "https://github.com/skydeadpeng/hongguo-android-cast/releases/download/v"+name+"/HongguoNative-"+name+"-tvNative-release-compatible-"+abi+".apk";}
+ static String nativeUrl(String name){return "https://github.com/Chan-plus/hongguo-android-cast/releases/download/v"+name+"/CaimiaoHongguo-"+name+"-tvNative-release-compatible.apk";}
+ static String nativeAbiUrl(String name,String abi){return "https://github.com/Chan-plus/hongguo-android-cast/releases/download/v"+name+"/CaimiaoHongguo-"+name+"-tvNative-release-compatible-"+abi+".apk";}
  static void validate(String pkg,String flavor,int code,String name,int sdk,long size,String hash,String url,int installed,String installedName){UpdatePolicy.validate(1,"android-compatible",flavor,pkg,code,name,sdk,size,hash,url,pkg,installed,installedName,35);}
  public static void main(String[]a){
   String pkg="io.github.jackotom.hongguo.android",hash="a".repeat(64);
@@ -30,7 +30,8 @@ public final class UpdatePolicyTest {
   yes(!UpdatePolicy.matchingArchive(pkg,33,pkg,34,"0.12.11",34,"0.12.11",new String[0],new String[0]));
   yes(!UpdatePolicy.matchingArchive(pkg,33,pkg,34,"0.12.12",34,"0.12.11",new String[]{"a"},new String[]{"a"}));
   yes(UpdatePolicy.allowedRedirect("https://release-assets.githubusercontent.com/github-production-release-asset/abc?token=abc"));yes(!UpdatePolicy.allowedRedirect("https://127.0.0.1/x"));yes(!UpdatePolicy.allowedRedirect("http://github.com/x"));yes(!UpdatePolicy.allowedRedirect("https://github.com.evil.test/x"));yes(!UpdatePolicy.allowedRedirect("https://user@github.com/x"));
-  // tvNative is an independent version line: own manifest channel, package and HongguoNative asset naming.
+  // tvNative is an independent custom version line: own manifest branch (ota), repo (Chan-plus), package and CaimiaoHongguo asset naming.
+  yes(UpdatePolicy.manifestUrl("tvnative").equals("https://raw.githubusercontent.com/Chan-plus/hongguo-android-cast/ota/android/update-tvnative.json"));
   yes(UpdatePolicy.manifestUrl("tvnative").endsWith("/android/update-tvnative.json"));
   validate(pkg+".tvnative","tvnative",2,"0.2.0",26,100,hash,nativeUrl("0.2.0"),1,"0.1.0"); checks++;
   validate(pkg+".tvnative","tvnative",1,"0.1.0",26,100,hash,nativeUrl("0.1.0"),1,"0.1.0"); checks++;
@@ -42,8 +43,11 @@ public final class UpdatePolicyTest {
   bad(()->validate(pkg+".tvnative","tvnative",1,"0.1.0",26,100,hash,nativeUrl("0.1.0"),1,"0.2.0"));
   yes(UpdatePolicy.downloadSources(nativeUrl("0.2.0")).size()==5);
   yes(UpdatePolicy.downloadSources(nativeUrl("0.2.0").replace("-compatible","")).size()==5);
-  bad(()->UpdatePolicy.downloadSources(nativeUrl("0.2.0").replace("HongguoNative-0.2.0-tvNative","Hongguo-0.2.0-tvNative")));
-  bad(()->UpdatePolicy.downloadSources(nativeUrl("0.2.0").replace("HongguoNative-0.2.0-tvNative","HongguoNative-0.2.0-phone")));
+  bad(()->UpdatePolicy.downloadSources(nativeUrl("0.2.0").replace("CaimiaoHongguo-0.2.0-tvNative","Hongguo-0.2.0-tvNative")));
+  bad(()->UpdatePolicy.downloadSources(nativeUrl("0.2.0").replace("CaimiaoHongguo-0.2.0-tvNative","CaimiaoHongguo-0.2.0-phone")));
+  String upstreamNative="https://github.com/skydeadpeng/hongguo-android-cast/releases/download/v0.1.59/HongguoNative-0.1.59-tvNative-release-compatible-armeabi-v7a.apk";
+  bad(()->validate(pkg+".tvnative","tvnative",60,"0.1.59",21,42850776L,hash,upstreamNative,59,"0.1.58"));
+  bad(()->UpdatePolicy.downloadSources(upstreamNative));
   // 0.1.22+ production manifest shape: minSdk 23 and per-ABI asset names. The pre-fix policy
   // rejected both and bricked tvNative OTA — these cases pin the production shape (2026-11).
   validate(pkg+".tvnative","tvnative",24,"0.1.23",23,46578374L,hash,nativeAbiUrl("0.1.23","arm64-v8a"),23,"0.1.22"); checks++;

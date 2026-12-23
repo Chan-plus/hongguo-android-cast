@@ -168,9 +168,49 @@ public final class TvEnhancementsTest {
             "episode export filename zero-pads index");
     }
 
+    private static void testTvNativeUpdateIsolation() {
+        String pkg = "io.github.jackotom.hongguo.android.tvnative";
+        String hash = String.join("", Collections.nCopies(64, "a"));
+        checkEq("https://raw.githubusercontent.com/Chan-plus/hongguo-android-cast/ota/android/update-tvnative.json",
+            UpdatePolicy.manifestUrl("tvnative"), "tvNative manifest points to Chan-plus ota branch");
+        checkEq("https://raw.githubusercontent.com/skydeadpeng/hongguo-android-cast/main/android/update-phone.json",
+            UpdatePolicy.manifestUrl("phone"), "phone manifest stays on upstream main");
+
+        String base = "https://github.com/Chan-plus/hongguo-android-cast/releases/download/v1.0.1/CaimiaoHongguo-1.0.1-tvNative-release";
+        String[] accepted = {
+            base + ".apk",
+            base + "-armeabi-v7a.apk",
+            base + "-arm64-v8a.apk",
+            base + "-compatible-armeabi-v7a.apk"
+        };
+        for (String url : accepted) {
+            UpdatePolicy.validate(1, "android-compatible", "tvnative", pkg, 101, "1.0.1", 21, 28_000_000L, hash, url, pkg, 100, "1.0.0", 28);
+            checks++;
+            checkEq(5, UpdatePolicy.downloadSources(url).size(), "5 routes returned for " + url);
+        }
+
+        String upstream = "https://github.com/skydeadpeng/hongguo-android-cast/releases/download/v0.1.59/HongguoNative-0.1.59-tvNative-release-compatible-armeabi-v7a.apk";
+        boolean rejectedValidate = false;
+        try {
+            UpdatePolicy.validate(1, "android-compatible", "tvnative", pkg, 101, "0.1.59", 21, 28_000_000L, hash, upstream, pkg, 100, "1.0.0", 28);
+        } catch (IllegalArgumentException expected) {
+            rejectedValidate = true;
+        }
+        check(rejectedValidate, "validate rejects upstream skydeadpeng HongguoNative asset");
+
+        boolean rejectedSources = false;
+        try {
+            UpdatePolicy.downloadSources(upstream);
+        } catch (IllegalArgumentException expected) {
+            rejectedSources = true;
+        }
+        check(rejectedSources, "downloadSources rejects upstream skydeadpeng HongguoNative asset");
+    }
+
     public static void main(String[] args) throws Exception {
         testPlaybackFallbackPolicy();
         testTvDownloadGroups();
+        testTvNativeUpdateIsolation();
         System.out.println("PASS TvEnhancementsTest checks=" + checks + " networkRequests=0 deviceOperations=0");
     }
 }

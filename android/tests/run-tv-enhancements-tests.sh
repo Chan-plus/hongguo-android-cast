@@ -16,5 +16,6 @@ SRC="$OWN/android/app/src/main/java/io/github/jackotom/hongguo/android"
 "$JAVAC" --release 11 -encoding UTF-8 -cp "$JSON_JAR" -d "$TMP/classes" \
   "$SRC/PlaybackFallbackPolicy.java" \
   "$SRC/TvDownloadGroups.java" \
+  "$SRC/UpdatePolicy.java" \
   "$OWN/android/tests/TvEnhancementsTest.java"
 "$JAVA" -cp "$TMP/classes:$JSON_JAR" io.github.jackotom.hongguo.android.TvEnhancementsTest

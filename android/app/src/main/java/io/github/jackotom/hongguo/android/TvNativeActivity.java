@@ -1823,7 +1823,7 @@ public class TvNativeActivity extends Activity {
             automaticChecks.setOnClickListener(view -> saveAutomaticChecks(!updates.automaticChecksEnabled()));
             automaticChecks.setEnabled(!automaticChecksSaving);
             lastChecked = note("");
-            note("菜喵红果 " + BuildConfig.VERSION_NAME + " · 独立安装，数据保存在此应用内");
+            note("菜喵红果 " + BuildConfig.VERSION_NAME + "（定制更新源：" + UpdatePolicy.TV_NATIVE_REPOSITORY + "）· 数据保存在此应用内");
             updateStatus = note("");
             checkUpdate = settingRow("检查新版本", "检查更新");
             checkUpdate.setOnClickListener(view -> { updates.manualCheck(); refreshUpdateStatus(); });
